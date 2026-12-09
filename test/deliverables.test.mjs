@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { RailyardApiError, RailyardClient, dispositionFilename } from "../dist/client.js";
-import { exportDeliverable, isUnknownRoute, readZip } from "../dist/deliverables.js";
+import { exportDeliverable, exportFolder, isUnknownRoute, readZip, safeName, saveDirectory } from "../dist/deliverables.js";
 
 const testCredentialKey = "to" + "ken";
 const tokenEnvName = "RAILYARD_" + "TOKEN";
@@ -131,7 +131,7 @@ test("a zip deliverable is posted with the org header and unpacked into readable
   assert.equal(post.org, "org_home");
 });
 
-test("a binary deliverable is base64 inline, or written under saveTo without overwriting", async () => {
+test("a binary deliverable is base64 inline, or written under saveTo in the export folder without overwriting", async () => {
   const pdf = Buffer.from("%PDF-1.7 fixture");
   const dir = await mkdtemp(join(tmpdir(), "railyard-mcp-"));
   try {
@@ -147,19 +147,82 @@ test("a binary deliverable is base64 inline, or written under saveTo without ove
         { name: "Estate build pack.pdf", mime: "application/pdf", bytes: pdf.length, contentBase64: pdf.toString("base64") },
       ]);
 
-      const saved = await exportDeliverable(client, { ref: "prj_estate", kind: "build-pack" }, join(dir, "out"));
+      const saved = await exportDeliverable(client, { ref: "prj_estate", kind: "build-pack" }, "out", dir);
       const path = join(dir, "out", "Estate build pack.pdf");
       assert.deepEqual(saved.files, [{ name: "Estate build pack.pdf", mime: "application/pdf", bytes: pdf.length, path }]);
       assert.deepEqual(await readFile(path), pdf);
 
+      // An absolute saveTo is accepted when it is inside the export folder.
       await assert.rejects(
-        exportDeliverable(client, { ref: "prj_estate", kind: "build-pack" }, join(dir, "out")),
+        exportDeliverable(client, { ref: "prj_estate", kind: "build-pack" }, join(dir, "out"), dir),
         (error) => error instanceof RailyardApiError && error.status === 409 && /already exists/.test(error.message),
       );
+      // Anything else is refused before a request's files are written.
+      for (const outside of ["../escape", join(tmpdir(), "railyard-mcp-elsewhere")]) {
+        await assert.rejects(
+          exportDeliverable(client, { ref: "prj_estate", kind: "build-pack" }, outside, dir),
+          (error) => error instanceof RailyardApiError && error.status === 400 && /inside the export folder/.test(error.message),
+          outside,
+        );
+      }
+      await assert.rejects(stat(join(dir, "..", "escape")), { code: "ENOENT" });
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("saveTo stays inside the export folder, through .. and through links", async () => {
+  const root = await mkdtemp(join(tmpdir(), "railyard-mcp-"));
+  const folder = join(root, "exports");
+  const outside = join(root, "outside");
+  try {
+    assert.equal(await saveDirectory("estate-a/racks", folder), join(folder, "estate-a", "racks"));
+    assert.equal(await saveDirectory(".", folder), folder);
+    assert.equal(await saveDirectory(join(folder, "estate-b"), folder), join(folder, "estate-b"));
+    assert.ok((await stat(join(folder, "estate-a", "racks"))).isDirectory());
+
+    await mkdir(outside);
+    await symlink(outside, join(folder, "link"), "dir");
+    for (const saveTo of ["..", "../outside", "estate-a/../../outside", outside, "link", "link/deeper"]) {
+      await assert.rejects(saveDirectory(saveTo, folder), (error) => error instanceof RailyardApiError && error.status === 400, saveTo);
+    }
+    // A link is refused before anything is created on the far side of it.
+    await assert.rejects(stat(join(outside, "deeper")), { code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the export folder is RAILYARD_EXPORT_DIR, else railyard in Downloads, else in the home folder", async () => {
+  const home = await mkdtemp(join(tmpdir(), "railyard-mcp-home-"));
+  try {
+    assert.equal(exportFolder(undefined, home), join(home, "railyard"));
+    await mkdir(join(home, "Downloads"));
+    assert.equal(exportFolder(undefined, home), join(home, "Downloads", "railyard"));
+    assert.equal(exportFolder("  ", home), join(home, "Downloads", "railyard"));
+    // A desktop host passes an optional setting nobody filled in as its placeholder.
+    assert.equal(exportFolder("${user_config.export_dir}", home), join(home, "Downloads", "railyard"));
+    assert.equal(exportFolder(join(home, "Exports"), home), join(home, "Exports"));
+    assert.equal(exportFolder("~/Exports", home), join(home, "Exports"));
+    assert.throws(() => exportFolder("relative/exports", home), (error) => error instanceof RailyardApiError && /absolute path/.test(error.message));
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("saved file names are safe on Windows as well", () => {
+  assert.equal(safeName("Estate build pack.pdf"), "Estate build pack.pdf");
+  assert.equal(safeName("../../etc/passwd"), "_.._etc_passwd");
+  assert.equal(safeName("report.csv:hidden"), "report.csv_hidden");
+  assert.equal(safeName('a<b>c"d|e?f*g.txt'), "a_b_c_d_e_f_g.txt");
+  assert.equal(safeName("rack\tlabels.csv"), "rack_labels.csv");
+  assert.equal(safeName("..hidden. "), "hidden");
+  for (const reserved of ["CON", "con.csv", "Nul.txt", "COM1.pdf", "lpt9", "aux"]) {
+    assert.equal(safeName(reserved), `_${reserved}`, reserved);
+  }
+  for (const allowed of ["console.csv", "COM10.txt", "nullable.csv", "lpt0"]) assert.equal(safeName(allowed), allowed, allowed);
+  assert.equal(safeName(" . "), "railyard-deliverable");
 });
 
 test("an export report answered as JSON keeps its summary, warnings and unresolved placements", async () => {

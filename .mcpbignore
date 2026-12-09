@@ -1,0 +1,4 @@
+# Left out of the Claude Desktop bundle, on top of mcpb's own defaults (which already drop
+# package-lock.json): the release packer's install and the npm lockfile.
+tools/
+npm-shrinkwrap.json

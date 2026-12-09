@@ -5,13 +5,14 @@ projects and organisations. Three steps: **get a token → add the server → ve
 
 The package requires Node.js 20 or newer.
 
-The server needs three settings, only the first of which is required:
+The server takes four settings, only the first of which is required:
 
 | Setting | Env var | Required | Meaning |
 | --- | --- | --- | --- |
 | Token | `RAILYARD_TOKEN` | **yes** | Your `ry_…` personal access token. |
 | Base URL | `RAILYARD_BASE_URL` | no | Defaults to `https://railyard.sh`. Set it only for a self-hosted or local Railyard backend. Must be `https://`; plain `http://` is accepted only for this machine (`localhost`, `127.0.0.1`, `::1`). |
 | Default org | `RAILYARD_ORG` | no | Org id, slug or name to target when a tool call doesn't name one. Defaults to your personal org. |
+| Export folder | `RAILYARD_EXPORT_DIR` | no | The only folder `export_deliverable` writes files into (its `saveTo` is a folder inside it). An absolute path; defaults to a `railyard` folder in your Downloads folder (or in your home folder if you have no Downloads). |
 
 ---
 

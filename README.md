@@ -38,7 +38,7 @@ saved project. None of them changes anything stored.
 | `validate_project` | read | Current server-side rack-layout/site and power findings for a saved or inline project; structural hierarchy/cabling errors are rejected first. |
 | `list_export_formats` | read | The export targets this build supports (`nautobot-csv`, `netbox-csv`, `designbuilder-yaml`, `json`). |
 | `export_project` | read | Render a project into a format and return the files' content, unresolved placements and warnings. `json` is free on every plan; the NetBox, Nautobot and Design Builder formats are deliverables. |
-| `export_deliverable` | read · may write local files | Generate a deliverable from a saved project: `build-pack` (PDF), `build-pack-preview`, `cable-schedule`, `cable-labels`, `power-schedule`, `power-report`, `netbox`, `nautobot` or `designbuilder`. Pass `saveTo` to write the files to a local directory. |
+| `export_deliverable` | read · may write local files | Generate a deliverable from a saved project: `build-pack` (PDF), `build-pack-preview`, `cable-schedule`, `cable-labels`, `power-schedule`, `power-report`, `netbox`, `nautobot` or `designbuilder`. Pass `saveTo` to write the files to a folder inside the export folder (`RAILYARD_EXPORT_DIR`). |
 
 **Organisations, members & billing**
 
@@ -141,6 +141,7 @@ This compiles `src/` to `dist/`. The entry point is `dist/index.js`.
 | `RAILYARD_TOKEN` | **yes** | Your `ry_…` personal access token. |
 | `RAILYARD_BASE_URL` | no | Railyard base URL. Defaults to `https://railyard.sh`; override it only for self-hosted or local Railyard. Must be `https://`; plain `http://` is accepted only for this machine (`localhost`, `127.0.0.0/8`, `::1`). |
 | `RAILYARD_ORG` | no | Default org (id or slug) for org-scoped tools. |
+| `RAILYARD_EXPORT_DIR` | no | The only folder `export_deliverable` writes into; `saveTo` names a folder inside it, and anything outside it is refused. An absolute path; defaults to `~/Downloads/railyard` (or `~/railyard` without a Downloads folder). |
 
 You can smoke-test it from a shell:
 
@@ -372,7 +373,10 @@ all-or-nothing, which is why the guidance above matters.
 - **Export output is truncated.** A large text artefact is cut off in the tool reply with an
   explicit marker (the byte count is always reported in full). A binary deliverable such as the
   build-pack PDF comes back as base64 only when small; pass `saveTo` to `export_deliverable` to
-  write the complete files to a local directory (existing files are never overwritten).
+  write the complete files to a folder inside the export folder (existing files are never
+  overwritten). The export folder is `RAILYARD_EXPORT_DIR`, by default `railyard` in your Downloads
+  folder; a `saveTo` that resolves outside it, including through `..` or a link, is refused, and file
+  names are made safe on Windows too (no `:`, no reserved names such as `CON` or `COM1`).
 - **Deliverables need a plan on hosted Railyard.** The build pack, schedules, labels, power report
   and the NetBox, Nautobot and Design Builder bundles need the Pro, Team or Partner plan, or a
   Project Pass on that estate, when the server has billing on. They are generated from the stored
@@ -402,7 +406,9 @@ INSTALL.md (a test keeps them aligned), merge, then publish a GitHub release tag
    token is stored anywhere), from the `npm` environment;
 3. **Claude Desktop bundle** — packs `railyard-mcp-<version>.mcpb` from
    [`manifest.json`](./manifest.json) with runtime dependencies only, writes `SHA256SUMS`, signs a
-   build-provenance attestation for it, and attaches both files to the release.
+   build-provenance attestation for it, and attaches both files to the release. The packer,
+   `@anthropic-ai/mcpb`, is installed from its own lockfile in [`tools/mcpb`](./tools/mcpb) rather
+   than fetched with `npx`.
 
 One-time setup on npmjs.com: under the `railyard-mcp` package's **Settings → Trusted
 publishing**, add GitHub Actions with repository `railyard-sh/railyard-mcp`, workflow
@@ -410,9 +416,11 @@ publishing**, add GitHub Actions with repository `railyard-sh/railyard-mcp`, wor
 and disallow tokens. Add required reviewers to the `npm` environment in the repository settings
 to gate each publish.
 
-`package.json` ships only `dist/`, `manifest.json`, `README.md`, `INSTALL.md` and `LICENSE` (see its
-`files`), and the `prepare`/`prepublishOnly` scripts rebuild `dist/` so it is always fresh
-on publish. The public package name is the unscoped `railyard-mcp`.
+`package.json` ships only `dist/`, `manifest.json`, `README.md`, `INSTALL.md`, `LICENSE` and
+`npm-shrinkwrap.json` (see its `files`). The lockfile is kept under that name, and published, so an
+install of a released version gets exactly the dependency versions that release was tested with.
+The `prepare`/`prepublishOnly` scripts rebuild `dist/` so it is always fresh on publish. The public
+package name is the unscoped `railyard-mcp`.
 
 ### Verifying a release
 

@@ -32,6 +32,34 @@ test("npm releases use trusted publishing with provenance and locked installs", 
   }
 });
 
+test("the desktop bundle is packed by an mcpb installed from its own lockfile", async () => {
+  const release = await read(".github/workflows/release.yml");
+  assert.doesNotMatch(release, /npx\b/, "no package is fetched unpinned at release time");
+  assert.match(release, /run: npm ci --prefix tools\/mcpb --ignore-scripts$/m);
+  assert.match(release, /tools\/mcpb\/node_modules\/\.bin\/mcpb pack \. /);
+  const tool = JSON.parse(await read("tools/mcpb/package.json"));
+  const pinned = tool.devDependencies["@anthropic-ai/mcpb"];
+  assert.match(pinned, /^\d+\.\d+\.\d+$/, "an exact version");
+  const lock = JSON.parse(await read("tools/mcpb/package-lock.json"));
+  assert.equal(lock.packages["node_modules/@anthropic-ai/mcpb"].version, pinned);
+  // The packer never ships: the bundle leaves it out, and npm publishes only `files`.
+  assert.match(await read(".mcpbignore"), /^tools\/$/m);
+  const { files } = JSON.parse(await read("package.json"));
+  assert(!files.some((entry) => entry.startsWith("tools")));
+});
+
+test("the published package carries its lockfile as npm-shrinkwrap.json", async () => {
+  const pkg = JSON.parse(await read("package.json"));
+  const shrinkwrap = JSON.parse(await read("npm-shrinkwrap.json"));
+  assert.equal(shrinkwrap.name, pkg.name);
+  assert(pkg.files.includes("npm-shrinkwrap.json"), "npm publishes the shrinkwrap only when files lists it");
+  assert.equal(shrinkwrap.version, pkg.version);
+  assert.deepEqual(shrinkwrap.packages[""].dependencies, pkg.dependencies);
+  assert.deepEqual(shrinkwrap.packages[""].devDependencies, pkg.devDependencies);
+  // One lockfile: npm ignores package-lock.json beside a shrinkwrap, so a second one would drift.
+  await assert.rejects(read("package-lock.json"), { code: "ENOENT" });
+});
+
 test("install docs pin the package to the current version", async () => {
   const { version } = JSON.parse(await read("package.json"));
   for (const path of ["README.md", "INSTALL.md"]) {
