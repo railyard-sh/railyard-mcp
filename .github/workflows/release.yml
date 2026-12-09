@@ -101,13 +101,17 @@ jobs:
           cache: npm
       - name: Install locked dependencies and build
         run: npm ci
+      # The packer comes from its own lockfile (tools/mcpb), so every package it runs is pinned
+      # and integrity-checked, and none of them enters the server's dependency tree.
+      - name: Install the bundle packer from its lockfile
+        run: npm ci --prefix tools/mcpb --ignore-scripts
       - name: Keep only runtime dependencies
         run: npm prune --omit=dev
       - name: Pack the bundle
         env:
           TAG: ${{ github.event.release.tag_name }}
         run: |
-          npx -y @anthropic-ai/mcpb@2.1.2 pack . "railyard-mcp-${TAG#v}.mcpb"
+          tools/mcpb/node_modules/.bin/mcpb pack . "railyard-mcp-${TAG#v}.mcpb"
           sha256sum "railyard-mcp-${TAG#v}.mcpb" > SHA256SUMS
           cat SHA256SUMS
       - name: Attest the bundle's build provenance

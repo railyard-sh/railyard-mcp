@@ -386,8 +386,9 @@ server.registerTool(
       "allow it — nothing is changed and the design stays editable. build-pack-preview is available " +
       "on every plan. Text files are returned inline (truncated when large); a binary file such as " +
       "the build-pack PDF is returned as base64 when small, or pass saveTo to write every file to a " +
-      "local directory and get its path back. The raw Project JSON is not a deliverable: use " +
-      "export_project with format json.",
+      "folder inside the user's export folder (RAILYARD_EXPORT_DIR; by default a railyard folder in " +
+      "their Downloads) and get the paths back. A saveTo outside the export folder is refused. The " +
+      "raw Project JSON is not a deliverable: use export_project with format json.",
     inputSchema: {
       kind: z.enum(DELIVERABLE_KINDS).describe("Which deliverable to generate."),
       ref: z.string().min(1).describe("A saved project's id (prj_…), slug or name."),
@@ -405,7 +406,11 @@ server.registerTool(
       saveTo: z
         .string()
         .optional()
-        .describe("A local directory to write the files into (created if missing; existing files are never overwritten)."),
+        .describe(
+          "A folder to write the files into, relative to the export folder (for example \"estate-a\"; " +
+            "\".\" is the export folder itself). It is created if missing, existing files are never " +
+            "overwritten, and a path outside the export folder is refused.",
+        ),
       org: orgArg,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

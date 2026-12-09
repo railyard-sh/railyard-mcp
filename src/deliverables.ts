@@ -12,8 +12,10 @@
 // too, and isUnknownRoute() lets export_project fall back to /api/export on a server that predates
 // the deliverables route.
 
-import { mkdir, writeFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateRawSync } from "node:zlib";
 
 import {
@@ -234,19 +236,90 @@ export function unpack(
   return { files: [{ name, mime: file.contentType || mimeFor(name), bytes: file.bytes }] };
 }
 
-/** A filename safe to create inside the saveTo directory. */
-function safeName(name: string): string {
-  const flat = name.replace(/[\\/]+/g, "_").replace(/^\.+/, "").trim();
-  return flat || "railyard-deliverable";
+// Device names Windows reserves in any folder, with or without an extension ("nul.txt" too).
+const WINDOWS_RESERVED = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i;
+
+/**
+ * A filename safe to create inside the saveTo directory on any platform: no path separators, no
+ * characters Windows refuses (":" would also name an NTFS alternate data stream), no leading or
+ * trailing dots or spaces, and never a reserved device name such as CON or COM1.
+ */
+export function safeName(name: string): string {
+  const flat = name
+    .replace(/[\\/]+/g, "_")
+    .replace(/[\u0000-\u001f<>:"|?*]/g, "_")
+    .trim()
+    .replace(/^[.\s]+/, "")
+    .replace(/[.\s]+$/, "");
+  if (!flat) return "railyard-deliverable";
+  return WINDOWS_RESERVED.test(flat) ? `_${flat}` : flat;
 }
 
 /**
- * Present files for the model: write them under saveTo when given (never overwriting), else decode
- * text inline (truncated past MAX_TEXT_CHARS) and return a small binary file as base64.
+ * The folder export_deliverable may write into: RAILYARD_EXPORT_DIR when set (an absolute path; a
+ * leading ~ is the home folder), else a "railyard" folder in the user's Downloads folder, or in
+ * their home folder when there is no Downloads.
  */
-export async function present(files: RawFile[], saveTo?: string): Promise<RenderedFile[]> {
-  const dir = saveTo ? resolve(saveTo) : undefined;
-  if (dir) await mkdir(dir, { recursive: true });
+export function exportFolder(setting: string | undefined = process.env.RAILYARD_EXPORT_DIR, home: string = homedir()): string {
+  const value = setting?.trim() ?? "";
+  // A desktop host leaves an optional setting the user did not fill in as its "${user_config.…}" placeholder.
+  if (value && !value.startsWith("${")) {
+    const expanded = value === "~" || /^~[\\/]/.test(value) ? join(home, value.slice(1)) : value;
+    if (!isAbsolute(expanded)) {
+      throw new RailyardApiError(400, `Not saved: RAILYARD_EXPORT_DIR must be an absolute path, not "${sanitiseText(value, 200)}".`);
+    }
+    return resolve(expanded);
+  }
+  const downloads = join(home, "Downloads");
+  return join(existsSync(downloads) ? downloads : home, "railyard");
+}
+
+const within = (base: string, path: string): boolean => {
+  const rel = relative(base, path);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+};
+
+/** The real path of `path`, or of its nearest ancestor that exists. */
+async function realAncestor(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT" || dirname(path) === path) throw e;
+    return realAncestor(dirname(path));
+  }
+}
+
+/**
+ * The directory saveTo names, created if missing. saveTo is read relative to the export folder; an
+ * absolute path must already be inside it. Anything that leaves the folder, by ".." or through a
+ * link inside it, is refused before a directory is created.
+ */
+export async function saveDirectory(saveTo: string, folder: string): Promise<string> {
+  const base = resolve(folder);
+  const dir = resolve(base, saveTo);
+  const refuse = () =>
+    new RailyardApiError(
+      400,
+      `Not saved: saveTo must be a folder inside the export folder ${base}, and "${sanitiseText(saveTo, 200)}" is not. ` +
+        `Pass a folder name such as "estate-a" (it is created inside the export folder), or set RAILYARD_EXPORT_DIR ` +
+        `to choose another export folder.`,
+    );
+  if (!within(base, dir)) throw refuse();
+  await mkdir(base, { recursive: true });
+  const realBase = await realpath(base);
+  if (!within(realBase, await realAncestor(dir))) throw refuse();
+  await mkdir(dir, { recursive: true });
+  if (!within(realBase, await realpath(dir))) throw refuse();
+  return dir;
+}
+
+/**
+ * Present files for the model: write them into the saveTo folder inside the export folder when given
+ * (never overwriting), else decode text inline (truncated past MAX_TEXT_CHARS) and return a small
+ * binary file as base64.
+ */
+export async function present(files: RawFile[], saveTo?: string, folder?: string): Promise<RenderedFile[]> {
+  const dir = saveTo ? await saveDirectory(saveTo, folder ?? exportFolder()) : undefined;
   const out: RenderedFile[] = [];
   for (const f of files) {
     const base = { name: f.name, mime: f.mime, bytes: f.bytes.byteLength };
@@ -256,7 +329,7 @@ export async function present(files: RawFile[], saveTo?: string): Promise<Render
         await writeFile(path, f.bytes, { flag: "wx" });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "EEXIST") {
-          throw new RailyardApiError(409, `Not saved: ${path} already exists. Choose another saveTo directory.`);
+          throw new RailyardApiError(409, `Not saved: ${path} already exists. Choose another saveTo folder.`);
         }
         throw e;
       }
@@ -281,13 +354,17 @@ export async function present(files: RawFile[], saveTo?: string): Promise<Render
   return out;
 }
 
-/** Fetch a deliverable and present its files: the whole path export tools take. */
+/**
+ * Fetch a deliverable and present its files: the whole path export tools take. `folder` is the
+ * export folder saveTo is confined to (default: exportFolder()).
+ */
 export async function exportDeliverable(
   client: RailyardClient,
   req: DeliverableRequest,
   saveTo?: string,
+  folder?: string,
 ): Promise<DeliverableResult> {
   const downloaded = await requestDeliverable(client, req);
   const { files, report } = unpack(downloaded, req.kind);
-  return { kind: req.kind, ...(report ?? {}), files: await present(files, saveTo) };
+  return { kind: req.kind, ...(report ?? {}), files: await present(files, saveTo, folder) };
 }

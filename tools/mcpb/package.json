@@ -1,0 +1,8 @@
+{
+  "name": "railyard-mcp-bundler",
+  "private": true,
+  "description": "The release workflow's .mcpb packer, installed from this lockfile (npm ci --prefix tools/mcpb).",
+  "devDependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  }
+}
