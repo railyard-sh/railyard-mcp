@@ -12,6 +12,11 @@ It speaks MCP over **stdio** and is written in TypeScript against the official
 > standalone [INSTALL.md](./INSTALL.md) — get a token, paste one config block, verify
 > with `whoami`.
 
+[![Railyard MCP server on Glama](https://glama.ai/mcp/servers/railyard-sh/railyard-mcp/badges/score.svg)](https://glama.ai/mcp/servers/railyard-sh/railyard-mcp)
+
+The server is listed on [Glama](https://glama.ai/mcp/servers/railyard-sh/railyard-mcp), where you
+can browse its tools and their quality score before you install it.
+
 ---
 
 ## What it can do
