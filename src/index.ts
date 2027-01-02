@@ -22,6 +22,7 @@ import { helpText, resolveBaseUrl, runAuthHelper } from "./auth.js";
 import { RailyardApiError, RailyardClient, type ExportFile, type Project } from "./client.js";
 import { DELIVERABLE_KINDS, FORMAT_KINDS, exportDeliverable, isUnknownRoute } from "./deliverables.js";
 import { minimalProject } from "./project.js";
+import { SERVER_INSTRUCTIONS } from "./instructions.js";
 
 // ---- configuration (from the environment) -----------------------------------
 
@@ -154,17 +155,9 @@ function renderExportFile(f: ExportFile): { name: string; mime: string; bytes: n
 
 // ---- server -----------------------------------------------------------------
 
-/** Told to the client at initialisation, so the model sends the user to the app instead of retrying. */
-const BROWSER_ONLY_INSTRUCTIONS =
-  "Railyard keeps some actions to a signed-in browser, and refuses them for this server's access token " +
-  "(403 session_required): deleting or moving a project, creating or deleting an organisation, changing " +
-  "members, roles or invitations, accepting or declining an invitation, and subscribing or managing billing. " +
-  "No tool here performs them. When the user asks for one, tell them to do it in the Railyard web app; " +
-  "the token is fine and needs no replacing.";
-
 const server = new McpServer(
   { name: "railyard-mcp", version: "0.2.1" },
-  { capabilities: { tools: {} }, instructions: BROWSER_ONLY_INSTRUCTIONS },
+  { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
 );
 
 // ---- read tools -------------------------------------------------------------
@@ -392,8 +385,9 @@ server.registerTool(
       "allow it — nothing is changed and the design stays editable. build-pack-preview is available " +
       "on every plan. Text files are returned inline (truncated when large); a binary file such as " +
       "the build-pack PDF is returned as base64 when small, or pass saveTo to write every file to a " +
-      "local directory and get its path back. The raw Project JSON is not a deliverable: use " +
-      "export_project with format json.",
+      "folder inside the user's export folder (RAILYARD_EXPORT_DIR; by default a railyard folder in " +
+      "their Downloads) and get the paths back. A saveTo outside the export folder is refused. The " +
+      "raw Project JSON is not a deliverable: use export_project with format json.",
     inputSchema: {
       kind: z.enum(DELIVERABLE_KINDS).describe("Which deliverable to generate."),
       ref: z.string().min(1).describe("A saved project's id (prj_…), slug or name."),
@@ -411,7 +405,11 @@ server.registerTool(
       saveTo: z
         .string()
         .optional()
-        .describe("A local directory to write the files into (created if missing; existing files are never overwritten)."),
+        .describe(
+          "A folder to write the files into, relative to the export folder (for example \"estate-a\"; " +
+            "\".\" is the export folder itself). It is created if missing, existing files are never " +
+            "overwritten, and a path outside the export folder is refused.",
+        ),
       org: orgArg,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
@@ -507,7 +505,8 @@ server.registerTool(
       name: z.string().min(1).describe("The new project name."),
       org: orgArg,
     },
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    // Destructive: it overwrites the name and the URL slug, so links to the old slug stop working.
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
   },
   ({ id, name, org }) => guard(async () => ok(await client.renameProject(id, name, org))),
 );

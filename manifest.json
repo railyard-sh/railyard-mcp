@@ -36,7 +36,8 @@
       "env": {
         "RAILYARD_TOKEN": "${user_config.token}",
         "RAILYARD_BASE_URL": "${user_config.base_url}",
-        "RAILYARD_ORG": "${user_config.org}"
+        "RAILYARD_ORG": "${user_config.org}",
+        "RAILYARD_EXPORT_DIR": "${user_config.export_dir}"
       }
     }
   },
@@ -148,7 +149,7 @@
     "base_url": {
       "type": "string",
       "title": "Railyard base URL",
-      "description": "Base URL of your Railyard backend. Use https://railyard.sh for the hosted service, or your self-hosted URL such as http://localhost:8080.",
+      "description": "Base URL of your Railyard backend. Use https://railyard.sh for the hosted service, or your self-hosted https:// URL. Plain http:// is accepted only for a server on this machine, such as http://localhost:8080.",
       "default": "https://railyard.sh",
       "required": false
     },
@@ -156,6 +157,12 @@
       "type": "string",
       "title": "Default organisation (optional)",
       "description": "Org id, slug or name to target by default when a tool call does not name one. Leave blank to use your first (personal) organisation.",
+      "required": false
+    },
+    "export_dir": {
+      "type": "directory",
+      "title": "Export folder (optional)",
+      "description": "The only folder export_deliverable writes files into; its saveTo is a folder inside this one. Leave blank to use a railyard folder in your Downloads folder.",
       "required": false
     }
   }

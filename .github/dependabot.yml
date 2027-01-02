@@ -1,0 +1,42 @@
+# Weekly dependency updates. Minor and patch bumps are grouped into one pull request per ecosystem;
+# majors arrive individually so their breaking changes are reviewed on their own. Security updates
+# are not grouped and are raised as soon as an advisory is published.
+#
+# npm covers the server (npm-shrinkwrap.json) and the release workflow's bundle packer
+# (tools/mcpb). The cooldown waits a week before proposing a freshly published version, which keeps
+# most compromised releases (usually pulled within days) out of a pull request. GitHub Actions has
+# no cooldown option; actions are pinned by commit SHA.
+#
+# Commit messages use `chore(deps)`.
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directories: ["/", "/tools/mcpb"]
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Europe/London
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: Europe/London
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
