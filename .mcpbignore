@@ -2,3 +2,5 @@
 # package-lock.json): the release packer's install and the npm lockfile.
 tools/
 npm-shrinkwrap.json
+# Glama's ownership file is for the directory listing, not the bundle.
+glama.json
