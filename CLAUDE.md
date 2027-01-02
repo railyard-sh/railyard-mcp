@@ -4,7 +4,7 @@
 Cursor, …) read + write access to Railyard **over the REST API**, authenticated with a personal access
 token. TypeScript on `@modelcontextprotocol/sdk`.
 
-- **Source**: `src/index.ts` (the server + all ~31 tools), `src/client.ts` (the typed REST client and
+- **Source**: `src/index.ts` (the server + all 21 tools), `src/client.ts` (the typed REST client and
   revision contract), `src/auth.ts` (base URL validation — https, or http only to loopback — and
   the explicit browser helper), `src/instructions.ts` (the server's MCP `instructions`), and
   `src/project.ts` (the canonical empty project factory). The client is an accurate, compact
