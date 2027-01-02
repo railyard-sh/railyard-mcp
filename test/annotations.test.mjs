@@ -41,25 +41,7 @@ const EXPECTED = {
   rename_project: write(true, true),
   set_org_catalog: write(true, true),
   set_org_roles: write(true, true),
-  // Railyard keeps these to a browser session, so railyard-mcp#4 removes them; until then their
-  // hints must still be right, and once it lands their absence is fine.
-  delete_project: write(true, true),
-  move_project: write(true, false),
-  create_org: write(false, false),
-  delete_org: write(true, true),
-  set_member_role: write(true, true),
-  remove_member: write(true, true),
-  // Re-inviting a pending address replaces its role, and every call sends another email.
-  invite_member: write(true, false),
-  revoke_invite: write(true, true),
-  accept_invite: write(false, false),
-  billing_manage_url: write(false, false),
 };
-
-const SESSION_ONLY = new Set([
-  "delete_project", "move_project", "create_org", "delete_org", "set_member_role", "remove_member",
-  "invite_member", "revoke_invite", "accept_invite", "billing_manage_url",
-]);
 
 async function withServer(run) {
   const transport = new StdioClientTransport({
@@ -87,7 +69,7 @@ test("every tool declares the safety hints decided for it", async () => {
       assert.deepEqual(tool.annotations, EXPECTED[tool.name], `${tool.name} annotations`);
     }
     for (const name of Object.keys(EXPECTED)) {
-      assert(listed.has(name) || SESSION_ONLY.has(name), `${name} is expected but not listed`);
+      assert(listed.has(name), `${name} is expected but not listed`);
     }
   });
 });
