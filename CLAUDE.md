@@ -18,6 +18,9 @@ token. TypeScript on `@modelcontextprotocol/sdk`.
 - **Install collateral**: `README.md` (full tool table + copy-paste client configs), `INSTALL.md` (get-token
   → add-server → verify), `manifest.json` (a `.mcpb`/DXT desktop-extension manifest for one-click Claude
   Desktop install), `LICENSE` (MIT).
+- **Directory listing**: `glama.json` names the GitHub users who may manage this repository's page on Glama
+  (glama.ai/mcp/servers/railyard-sh/railyard-mcp). It is read by Glama from the repository root and is in
+  neither the npm package (`files` in `package.json`) nor the `.mcpb` bundle (`.mcpbignore`).
 
 ## Publishing
 
