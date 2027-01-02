@@ -2,9 +2,9 @@
 // Railyard MCP server (stdio).
 //
 // Exposes Railyard's project + organisation API to an MCP client (Claude Desktop, etc.)
-// as tools: projects (list/read/create/update/rename), validation and export, organisations and
-// their shared libraries, the member and invitation lists, and billing state. Authentication is a
-// Railyard personal access token — see README.md.
+// as tools: projects (list/read/create/update/rename), validation and export, organisations with
+// their shared libraries and price book, the member and invitation lists, and billing state.
+// Authentication is a Railyard personal access token — see README.md.
 //
 // Not exposed, deliberately: Railyard keeps owner-level and irreversible actions to an interactive
 // browser session, and answers a token with 403 session_required, so no tool offers them: deleting
@@ -20,7 +20,16 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { helpText, resolveBaseUrl, runAuthHelper } from "./auth.js";
 import { RailyardApiError, RailyardClient, type ExportFile, type Project } from "./client.js";
-import { DELIVERABLE_KINDS, FORMAT_KINDS, exportDeliverable, isUnknownRoute } from "./deliverables.js";
+import {
+  DELIVERABLE_KINDS,
+  FORMAT_KINDS,
+  explainOlderServer,
+  exportDeliverable,
+  isUnknownRoute,
+  kindsTaking,
+  type DeliverableRequest,
+} from "./deliverables.js";
+import { readPriceBook, updatePriceBook } from "./priceBook.js";
 import { minimalProject } from "./project.js";
 import { SERVER_INSTRUCTIONS } from "./instructions.js";
 
@@ -54,7 +63,7 @@ if (mode === "--help" || mode === "-h" || mode === "help") {
 if (!token) {
   console.error(
     "railyard-mcp: RAILYARD_TOKEN is not set. Mint a personal access token in Railyard " +
-      "(User settings → Personal access tokens) and set RAILYARD_TOKEN to the ry_… secret. " +
+      "(User settings › API tokens) and set RAILYARD_TOKEN to the ry_… secret. " +
       "Run `npx -y railyard-mcp auth` to open Railyard in your browser.",
   );
   process.exit(1);
@@ -156,7 +165,7 @@ function renderExportFile(f: ExportFile): { name: string; mime: string; bytes: n
 // ---- server -----------------------------------------------------------------
 
 const server = new McpServer(
-  { name: "railyard-mcp", version: "0.2.1" },
+  { name: "railyard-mcp", version: "0.3.0" },
   { capabilities: { tools: {} }, instructions: SERVER_INSTRUCTIONS },
 );
 
@@ -249,7 +258,8 @@ server.registerTool(
       "Report the Railyard server's health and capabilities: its mode (hosted or local), the project " +
       "schemaVersion it understands, whether persistence (a database) and authentication are enabled, " +
       "and whether Stripe billing, project workflows (branches and merge requests) and the hosted MCP " +
-      "connector are on. Useful to confirm the server is reachable and which features exist.",
+      "connector are on, with its status page and the operator's notice when it has them. It does not " +
+      "give the server's release. Useful to confirm the server is reachable and which features exist.",
     inputSchema: {},
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   },
@@ -351,12 +361,12 @@ server.registerTool(
     guard(async () => {
       const kind = FORMAT_KINDS[format];
       if (kind && ref && !project) {
+        const req: DeliverableRequest = { ref, kind, org, options: { placeholders, fallbackLocation } };
         try {
-          const res = await exportDeliverable(client, { ref, kind, org, options: { placeholders, fallbackLocation } });
-          return ok({ format, ...res });
+          return ok({ format, ...(await exportDeliverable(client, req)) });
         } catch (e) {
           // A server that predates the deliverables route still exports through /api/export.
-          if (!isUnknownRoute(e)) throw e;
+          if (!isUnknownRoute(e)) throw explainOlderServer(e, req);
         }
       }
       const doc = await documentFor(ref, project, org);
@@ -376,32 +386,83 @@ server.registerTool(
   {
     title: "Export a deliverable",
     description:
-      "Generate a deliverable from a saved project's stored document (main, or a merge request's " +
-      "draft with changeRequestId): build-pack (PDF), build-pack-preview (one rack, watermarked; " +
-      "needs rackId), cable-schedule, cable-labels, power-schedule, power-report, netbox, nautobot " +
-      "or designbuilder. On a server with billing on, deliverables need the Pro, Team or Partner " +
-      "plan, or a Project Pass on that estate, and the estate must be within its plan's rack limit; " +
-      "otherwise Railyard answers 402 (plan_required or plan_limit) naming the plans that would " +
-      "allow it — nothing is changed and the design stays editable. build-pack-preview is available " +
-      "on every plan. Text files are returned inline (truncated when large); a binary file such as " +
-      "the build-pack PDF is returned as base64 when small, or pass saveTo to write every file to a " +
-      "folder inside the user's export folder (RAILYARD_EXPORT_DIR; by default a railyard folder in " +
-      "their Downloads) and get the paths back. A saveTo outside the export folder is refused. The " +
-      "raw Project JSON is not a deliverable: use export_project with format json.",
+      "Generate a deliverable from a saved project's stored document: main, a merge request's draft " +
+      "(changeRequestId) or a saved version (versionId). Kinds:\n" +
+      "- For site: build-pack (PDF), build-pack-preview (one rack, watermarked; needs rackId), " +
+      "cable-schedule, cable-labels, optics, optics-schedule, power-schedule, power-cords, " +
+      "handover-pack (a ZIP of the build pack, schedules, labels, power report, bill of materials and " +
+      "project JSON for one scope), " +
+      "as-built (what the build crews recorded; main only).\n" +
+      "- For buying and quoting: bill-of-materials, bom-by-pod (a pricing sheet, one row per part per " +
+      "pod), quantities (per pod and row, for labour pricing), proposal-pack (the client's PDF: it " +
+      "shows selling prices, never a cost or the margin), power-report.\n" +
+      "- For a merge request (needs changeRequestId): implementation-pack (PDF), implementation-steps.\n" +
+      "- network-overview (PDF; needs overviewId).\n" +
+      "- For a DCIM: netbox, nautobot, designbuilder (import bundles), netbox-sync, nautobot-sync (the " +
+      "same objects as one JSON document, for the NetBox plugin and railyard-sync).\n" +
+      "An option a kind does not take is refused. On a server with billing on, deliverables need the " +
+      "Pro, Team or Partner plan, or a Project Pass on that estate, and the estate must be within its " +
+      "plan's rack limit; otherwise Railyard answers 402 (plan_required or plan_limit) naming the plans " +
+      "that would allow it — nothing is changed and the design stays editable. build-pack-preview is " +
+      "available on every plan. A server older than a kind or an option is reported as such, and " +
+      "nothing is returned in its place. Text files are returned inline (truncated when large); a " +
+      "binary file (a PDF or the handover pack) is returned as base64 when small, or pass saveTo to write " +
+      "every file to a folder inside the user's export folder (RAILYARD_EXPORT_DIR; by default a railyard " +
+      "folder in their Downloads) and get the paths back. A saveTo outside the export folder is refused. " +
+      "The raw Project JSON is not a deliverable: use export_project with format json.",
     inputSchema: {
       kind: z.enum(DELIVERABLE_KINDS).describe("Which deliverable to generate."),
       ref: z.string().min(1).describe("A saved project's id (prj_…), slug or name."),
-      changeRequestId: z.string().optional().describe("Generate from this merge request's draft instead of main."),
+      changeRequestId: z
+        .string()
+        .optional()
+        .describe("Generate from this merge request's draft instead of main. Required by implementation-pack and implementation-steps."),
+      versionId: z
+        .string()
+        .optional()
+        .describe("Generate from this saved version (a commit, such as one named \"Approved for build\") instead of main. Not with changeRequestId."),
+      rackIds: z
+        .array(z.string().min(1))
+        .min(1)
+        .optional()
+        .describe(
+          `Cover only these racks, by id. Taken by ${kindsTaking("rackIds").join(", ")}. bill-of-materials, ` +
+            "bom-by-pod, quantities, power-report and proposal-pack then cover that part of the estate: its racks, " +
+            "and the cables and power connections with an end in them; the bill then deducts no stock. Omit it for the whole estate.",
+        ),
+      scope: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          `Cover one space and every rack inside it: the id of a row, data centre, site or other container. Taken by ${kindsTaking("scope").join(", ")}. ` +
+            "For another kind, pass rackIds with the racks of that space. Not with rackIds.",
+        ),
       rackId: z.string().optional().describe("build-pack-preview: the rack to preview."),
-      netboxVersion: z.string().optional().describe("netbox: the NetBox release to target, e.g. \"4.2\"."),
+      overviewId: z.string().optional().describe("network-overview: the id of the overview to print, from the project's `overviews`."),
+      runningCost: z
+        .boolean()
+        .optional()
+        .describe(
+          `${kindsTaking("runningCost").join(", ")}: add the running cost estimate, each rack's yearly energy and electricity cost ` +
+            "at the project's tariff and PUE, or its space's own.",
+        ),
+      includeOwned: z
+        .boolean()
+        .optional()
+        .describe(
+          "proposal-pack: price everything the design needs. By default a whole-estate proposal prices only what is " +
+            "left to buy, with what is owned or on order taken off; with rackIds nothing is taken off either way.",
+        ),
+      netboxVersion: z.string().optional().describe(`${kindsTaking("netboxVersion").join(", ")}: the NetBox release to target, e.g. "4.2".`),
       placeholders: z
         .boolean()
         .optional()
-        .describe("netbox/nautobot/designbuilder: emit placements with no matching device type as placeholders."),
+        .describe(`${kindsTaking("placeholders").join(", ")}: emit placements with no matching device type as placeholders.`),
       fallbackLocation: z
         .string()
         .optional()
-        .describe("netbox/nautobot/designbuilder: location name for racks with no resolvable site."),
+        .describe(`${kindsTaking("fallbackLocation").join(", ")}: location name for racks with no resolvable site.`),
       saveTo: z
         .string()
         .optional()
@@ -414,16 +475,18 @@ server.registerTool(
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
-  ({ kind, ref, changeRequestId, rackId, netboxVersion, placeholders, fallbackLocation, saveTo, org }) =>
-    guard(async () =>
-      ok(
-        await exportDeliverable(
-          client,
-          { ref, kind, org, changeRequestId, options: { rackId, netboxVersion, placeholders, fallbackLocation } },
-          saveTo,
-        ),
-      ),
-    ),
+  ({ kind, ref, org, changeRequestId, versionId, scope, saveTo, ...options }) =>
+    guard(async () => {
+      const req: DeliverableRequest = {
+        ref, kind, org, changeRequestId, versionId,
+        options: { ...options, ...(scope ? { scope: { kind: "container", id: scope } } : {}) },
+      };
+      try {
+        return ok(await exportDeliverable(client, req, saveTo));
+      } catch (e) {
+        throw explainOlderServer(e, req);
+      }
+    }),
 );
 
 // ---- write tools ------------------------------------------------------------
@@ -461,7 +524,24 @@ server.registerTool(
       "e.g. pass just {racks:[…]} to swap the racks) — recommended. With merge=false, `project` is " +
       "taken as the entire new document and must be a complete, valid project. The project's real id " +
       "is always preserved. Concurrent browser or MCP saves are guarded by revision checks: a stale " +
-      "update is refused instead of overwriting newer work.",
+      "update is refused instead of overwriting newer work. A project whose main branch is protected " +
+      "refuses a direct save (403 change_request_required).\n" +
+      "Prices and orders are part of the document. A merge replaces each top-level key whole, so send " +
+      "the complete `bom`, `stock` or `containers` from get_project with your change made in it, or the " +
+      "other prices, orders and spaces are lost.\n" +
+      "- A price: `bom` maps a line key to {unitCostGbp, owned, spares}, for example " +
+      "{\"device:<deviceTypeRef>\": {\"unitCostGbp\": 24500}}. Other keys: rack:<rackTypeKey>, " +
+      "cable:<kind>|<media>|<order length in metres>, part:<part key>|<side>, cord:<cord>|<metres>. Despite " +
+      "its name, unitCostGbp is in `bomCurrency`, excluding tax.\n" +
+      "- The currency: `bomCurrency`, an ISO 4217 code (GBP when absent). Changing it relabels the costs; " +
+      "nothing is converted.\n" +
+      "- The margin: `bomMarginPct`, 0 to 90, as a percentage of the selling price (20 sells a part that " +
+      "costs 100 at 125). Spares by rule: `bomSpareRules`.\n" +
+      "- Electricity: `tariffGbpPerKwh` in `tariffCurrency`, or a space's own `energy` {pue, tariffPerKwh, " +
+      "tariffCurrency} in `containers`.\n" +
+      "- An order: a `stock` item {id (new and unique), deviceTypeRef, quantity, status: \"ordered\", supplier, " +
+      "orderRef, expectedAt: \"YYYY-MM-DD\"}. The bill of materials counts it as on order; set status to " +
+      "\"in-store\" when it arrives.",
     inputSchema: {
       id: z.string().min(1).describe("The project's id (prj_…) or slug identifying which project to update."),
       project: z
@@ -590,6 +670,100 @@ server.registerTool(
     guard(async () => {
       const saved = await client.setOrgRoles(roles, revision, org);
       return ok({ saved: roles.length, revision: saved.etag });
+    }),
+);
+
+const priceBookPart = z
+  .string()
+  .trim()
+  .min(1)
+  .max(512)
+  .describe("The part as a supplier's price list names it: a part number, else the item's text in the bill of materials. Matched ignoring case.");
+
+const currencyArg = z
+  .string()
+  .regex(/^[A-Z]{3}$/)
+  .describe("An ISO 4217 code such as GBP, USD or EUR. A part bought in two currencies is two entries.");
+
+/** More entries than this are left out of one reply, and the reply says so. */
+const MAX_PRICE_BOOK_ENTRIES_SHOWN = 500;
+
+server.registerTool(
+  "get_org_price_book",
+  {
+    title: "Get the organisation's price book",
+    description:
+      "Read what an organisation pays for each part: `entries` of {part, unitCost, currency, description}, " +
+      "each unit cost excluding tax in its own currency. Any member may read it. Pass `search` or " +
+      "`currency` to narrow a long list; `total` is how many entries the price book holds and `matching` how " +
+      "many fit, and a reply that leaves some out says so. A project keeps its own unit costs: to use a " +
+      "price here in one, put it in that project's `bom` with update_project.",
+    inputSchema: {
+      search: z.string().optional().describe("Only entries whose part or description contains this text, ignoring case."),
+      currency: currencyArg.optional(),
+      org: orgArg,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
+  },
+  ({ search, currency, org }) =>
+    guard(async () => {
+      const { value, etag } = await readPriceBook(client, org);
+      const text = search?.trim().toLowerCase() ?? "";
+      const matching = value.filter(
+        (entry) =>
+          (!currency || entry.currency === currency) &&
+          (!text || `${entry.part}\n${entry.description ?? ""}`.toLowerCase().includes(text)),
+      );
+      const entries = matching.slice(0, MAX_PRICE_BOOK_ENTRIES_SHOWN);
+      return ok({
+        total: value.length,
+        matching: matching.length,
+        ...(entries.length < matching.length
+          ? { truncated: `Only the first ${entries.length} of ${matching.length} entries are shown; pass search or currency to narrow them.` }
+          : {}),
+        revision: etag,
+        entries,
+      });
+    }),
+);
+
+server.registerTool(
+  "update_org_price_book",
+  {
+    title: "Add, update or remove prices in the organisation's price book",
+    description:
+      "Add prices to an organisation's price book, or update the ones already there, by part and " +
+      "currency. Entries you do not name stay as they are, and one is removed only when you list it in " +
+      "`remove`: do that only when the user asks for it. The change is made to the latest list and saved on its " +
+      "revision, once more if someone else saved in between. Returns which entries were added, updated, " +
+      "unchanged or removed. Requires an editor/owner role. It changes no project: a project holds its " +
+      "own unit costs (see update_project).",
+    inputSchema: {
+      entries: z
+        .array(
+          z.object({
+            part: priceBookPart,
+            unitCost: z.number().min(0).max(1_000_000_000).describe("What one unit costs, excluding tax, in `currency`."),
+            currency: currencyArg,
+            description: z.string().max(256).optional().describe("What the part is, for people reading the list. Left as it is when omitted."),
+          }),
+        )
+        .optional()
+        .describe("The prices to add or update."),
+      remove: z
+        .array(z.object({ part: priceBookPart, currency: currencyArg }))
+        .optional()
+        .describe("Entries to take out of the price book. Only when the user asks for it."),
+      org: orgArg,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+  },
+  ({ entries, remove, org }) =>
+    guard(async () => {
+      if (!entries?.length && !remove?.length) {
+        throw new RailyardApiError(400, "Nothing to do: pass entries to add or update, or remove.");
+      }
+      return ok(await updatePriceBook(client, { entries, remove }, org));
     }),
 );
 

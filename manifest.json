@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "railyard-mcp",
   "display_name": "Railyard",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Read and write access to your Railyard datacenter projects and organisations, authenticated with a personal access token.",
-  "long_description": "A Model Context Protocol server that gives Codex, Claude Desktop, Claude Code, Cursor, or another MCP client read and write access to your Railyard projects and organisations. It connects to hosted Railyard by default, supports self-hosted deployments through an optional base URL, and authenticates with a personal access token (PAT) minted in Railyard under User settings \u2192 Personal access tokens. Tools cover revision-safe project updates, design validation and export, shared device catalogues and roles, organisations, members and invitations, and billing state.",
+  "long_description": "A Model Context Protocol server that gives Codex, Claude Desktop, Claude Code, Cursor, or another MCP client read and write access to your Railyard projects and organisations. It connects to hosted Railyard by default, supports self-hosted deployments through an optional base URL, and authenticates with a personal access token (PAT) minted in Railyard under User settings \u203a API tokens. Tools cover revision-safe project updates, design validation, exports and deliverables, shared device catalogues and roles, the organisation price book, and reading members, invitations and billing state.",
   "author": {
     "name": "Kristian Carbonaro",
     "url": "https://railyard.sh"
@@ -49,7 +49,7 @@
     },
     {
       "name": "server_info",
-      "description": "Report the Railyard server's version, schema version and which features are configured."
+      "description": "Report the Railyard server's mode, schema version and which features are configured."
     },
     {
       "name": "list_orgs",
@@ -81,7 +81,7 @@
     },
     {
       "name": "export_deliverable",
-      "description": "Generate a deliverable (build pack, cable schedule, labels, power schedule or report, NetBox or Nautobot bundle) from a saved project; needs a plan or Project Pass that includes deliverables when billing is on."
+      "description": "Generate a deliverable from a saved project: build, handover, proposal and implementation packs, schedules, labels, bill of materials, power report, as-built record, network overview, and NetBox or Nautobot bundles and sync documents. Needs a plan or Project Pass that includes deliverables when billing is on."
     },
     {
       "name": "create_project",
@@ -89,7 +89,7 @@
     },
     {
       "name": "update_project",
-      "description": "Conditionally save changes via a full-document PUT. Destructive; merges partial fields by default."
+      "description": "Conditionally save changes via a full-document PUT, prices, margin, currency and orders included. Destructive; merges partial fields by default."
     },
     {
       "name": "rename_project",
@@ -110,6 +110,14 @@
     {
       "name": "set_org_roles",
       "description": "Conditionally replace an organisation's shared device-role vocabulary wholesale. Destructive."
+    },
+    {
+      "name": "get_org_price_book",
+      "description": "Read what an organisation pays for each part, by part and currency, and the revision ETag."
+    },
+    {
+      "name": "update_org_price_book",
+      "description": "Add or update prices in an organisation's price book by part and currency; removes an entry only when asked to."
     },
     {
       "name": "list_members",
@@ -142,7 +150,7 @@
     "token": {
       "type": "string",
       "title": "Personal access token",
-      "description": "Your Railyard ry_\u2026 personal access token. Mint one in Railyard under User settings \u2192 Personal access tokens; it is shown only once.",
+      "description": "Your Railyard ry_\u2026 personal access token. Mint one in Railyard under User settings \u203a API tokens; it is shown only once.",
       "sensitive": true,
       "required": true
     },

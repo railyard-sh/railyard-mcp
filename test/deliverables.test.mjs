@@ -10,7 +10,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { RailyardApiError, RailyardClient, dispositionFilename } from "../dist/client.js";
-import { exportDeliverable, exportFolder, isUnknownRoute, readZip, safeName, saveDirectory } from "../dist/deliverables.js";
+import { DELIVERABLE_KINDS, exportDeliverable, exportFolder, isUnknownRoute, readZip, safeName, saveDirectory } from "../dist/deliverables.js";
 
 const testCredentialKey = "to" + "ken";
 const tokenEnvName = "RAILYARD_" + "TOKEN";
@@ -247,6 +247,11 @@ test("only a missing route, not a missing project or a refusal, counts as an old
   const error = (status, body) => new RailyardApiError(status, "x", JSON.stringify(body), body.code);
   assert.equal(isUnknownRoute(error(404, { error: "not found" })), true);
   assert.equal(isUnknownRoute(error(405, { error: "method not allowed" })), true);
+  // Newer servers give every error a code; the catch-all's only repeats the status.
+  assert.equal(isUnknownRoute(error(404, { error: "not found", code: "not_found" })), true);
+  assert.equal(isUnknownRoute(error(405, { error: "method not allowed", code: "method_not_allowed" })), true);
+  assert.equal(isUnknownRoute(error(404, { error: "project not found", code: "not_found" })), false);
+  assert.equal(isUnknownRoute(error(404, { error: "not found", code: "since_not_found" })), false);
   assert.equal(isUnknownRoute(error(404, { error: "project not found" })), false);
   assert.equal(isUnknownRoute(error(402, { error: "x", code: "plan_required" })), false);
   assert.equal(isUnknownRoute(new Error("boom")), false);
@@ -293,10 +298,7 @@ test("export_project sends DCIM formats for a saved project to the deliverables 
     try {
       await client.connect(transport);
       const tools = new Map((await client.listTools()).tools.map((tool) => [tool.name, tool]));
-      assert.deepEqual(tools.get("export_deliverable").inputSchema.properties.kind.enum, [
-        "build-pack", "build-pack-preview", "cable-schedule", "cable-labels", "power-schedule", "power-report",
-        "netbox", "nautobot", "designbuilder",
-      ]);
+      assert.deepEqual(tools.get("export_deliverable").inputSchema.properties.kind.enum, [...DELIVERABLE_KINDS]);
       assert.match(tools.get("export_project").description, /inline `project`.*only be exported as json/s);
 
       const refused = await client.callTool({ name: "export_project", arguments: { format: "netbox-csv", ref: "prj_estate" } });

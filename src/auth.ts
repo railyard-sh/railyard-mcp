@@ -170,5 +170,6 @@ Usage:
 Environment:
   RAILYARD_TOKEN      ry_... personal access token required for MCP tools
   RAILYARD_BASE_URL   Railyard base URL, defaults to ${DEFAULT_BASE_URL}
-  RAILYARD_ORG        Optional default org slug, name or id`;
+  RAILYARD_ORG        Optional default org slug, name or id
+  RAILYARD_EXPORT_DIR Optional folder export_deliverable saves files into`;
 }

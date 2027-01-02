@@ -283,3 +283,72 @@ test("a 403 names the organisation policy or read-only token that refused it", a
     }
   });
 });
+
+const money = {
+  bom: { "device:leaf": { unitCostGbp: 24500, spares: 1 }, "cable:fibre|om4|10": { unitCostGbp: 32.5 } },
+  bomCurrency: "EUR",
+  bomMarginPct: 20,
+  bomSpareRules: { perSwitchModel: 1, percent: { cable: 5 } },
+  tariffGbpPerKwh: 0.31,
+  tariffCurrency: "EUR",
+  containers: [{ id: "site_a", name: "Site A", energy: { pue: 1.3, tariffPerKwh: 0.22, tariffCurrency: "NOK" } }],
+  stock: [{ id: "stk_1", deviceTypeRef: "leaf", quantity: 4, status: "ordered", supplier: "Acme", orderRef: "PO-7", expectedAt: "2027-02-01" }],
+};
+
+test("prices, margin, currencies and orders reach the server whole, merged or as the whole document", async () => {
+  const saved = [];
+  await withServer(async (request, response) => {
+    if (request.method === "GET") return json(response, 200, { schemaVersion: "1", id: "prj_example", name: "Example", ...money }, '"7"');
+    saved.push(await readJSON(request));
+    return json(response, 200, { id: "prj_example", slug: "example" }, '"8"');
+  }, async (baseUrl) => {
+    const client = newClient(baseUrl);
+    // A merge that sets one of them keeps the others as they were read.
+    await client.updateProject("prj_example", { bomMarginPct: 12.5 });
+    await client.updateProject("prj_example", { schemaVersion: "1", id: "prj_example", name: "Example", ...money }, false);
+  });
+  assert.deepEqual(saved, [
+    { schemaVersion: "1", id: "prj_example", name: "Example", ...money, bomMarginPct: 12.5 },
+    { schemaVersion: "1", id: "prj_example", name: "Example", ...money },
+  ]);
+});
+
+test("a server that does not know a project field says which, and that nothing was saved", async () => {
+  const cases = [
+    [{ error: 'unknown project field "bomMarginPct"', code: "unknown_field", field: "bomMarginPct" }, { bomMarginPct: 20 }, /does not know the project field "bomMarginPct", so nothing was saved.*older than that field/],
+    [{ error: 'decode project: json: unknown field "energy"' }, { containers: money.containers }, /does not know the project field "energy"/],
+    // The oldest servers do not say which: the newer fields sent are named.
+    [{ error: "invalid request body" }, { tariffCurrency: "EUR", containers: money.containers }, /may be older than tariffCurrency, a space's energy/],
+  ];
+  for (const [body, patch, expected] of cases) {
+    await withServer((request, response) => (request.method === "GET"
+      ? json(response, 200, { schemaVersion: "1", id: "prj_example" }, '"7"')
+      : json(response, 400, body)), async (baseUrl) => {
+      await assert.rejects(newClient(baseUrl).updateProject("prj_example", patch), (error) => {
+        assert.match(error.message, expected);
+        assert.equal(error.code, body.code);
+        return true;
+      });
+    });
+  }
+  // With nothing newer in the document, the server's own message stands.
+  await withServer((request, response) => (request.method === "GET"
+    ? json(response, 200, { schemaVersion: "1", id: "prj_example" }, '"7"')
+    : json(response, 400, { error: "invalid request body" })), async (baseUrl) => {
+    await assert.rejects(newClient(baseUrl).updateProject("prj_example", { name: "Mine" }), { message: "Bad request (400): invalid request body" });
+  });
+});
+
+test("a save to a protected main says nothing changed and what to do instead", async () => {
+  await withServer((request, response) => (request.method === "GET"
+    ? json(response, 200, { schemaVersion: "1", id: "prj_example" }, '"7"')
+    : json(response, 403, { error: "create a branch and open a merge request to update main", code: "change_request_required" })), async (baseUrl) => {
+    await assert.rejects(newClient(baseUrl).updateProject("prj_example", { name: "Mine" }), (error) => {
+      assert.equal(error.code, "change_request_required");
+      assert.match(error.message, /Nothing was changed: this project's main branch is protected/);
+      assert.match(error.message, /In the Railyard web app, create a branch/);
+      assert.doesNotMatch(error.message, /not a member/);
+      return true;
+    });
+  });
+});
