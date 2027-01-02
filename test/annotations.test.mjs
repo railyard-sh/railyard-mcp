@@ -30,6 +30,7 @@ const EXPECTED = {
   export_project: READ,
   get_org_catalog: READ,
   get_org_roles: READ,
+  get_org_price_book: READ,
   list_members: READ,
   list_invites: READ,
   list_my_invites: READ,
@@ -41,6 +42,8 @@ const EXPECTED = {
   rename_project: write(true, true),
   set_org_catalog: write(true, true),
   set_org_roles: write(true, true),
+  // Overwrites a price, and removes an entry when asked to; the same call again changes nothing.
+  update_org_price_book: write(true, true),
 };
 
 async function withServer(run) {

@@ -21,17 +21,18 @@ The server takes four settings, only the first of which is required:
 Quick path:
 
 ```bash
-npx -y railyard-mcp@0.2.1 auth
+npx -y railyard-mcp@0.3.0 auth
 ```
 
 That opens Railyard in your browser so you can sign in and reach token setup. If no browser is available,
-run `npx -y railyard-mcp@0.2.1 auth --no-open` and copy the printed URL instead.
+run `npx -y railyard-mcp@0.3.0 auth --no-open` and copy the printed URL instead.
 
 Manual path:
 
 1. Sign in to Railyard in your browser (e.g. <https://railyard.sh>).
-2. Open **User settings → Personal access tokens**.
-3. Create a token, name it, and **copy the `ry_…` secret** — it is shown **once**.
+2. Open **User settings › API tokens**.
+3. Create a token: name it, choose read-only or read and write, and set when it expires. Then **copy
+   the `ry_…` secret** — it is shown **once**.
 
 Treat it like a password: it authenticates as you across every org you belong to.
 If it ever leaks, revoke it from that same screen and mint a new one.
@@ -40,7 +41,7 @@ If it ever leaks, revoke it from that same screen and mint a new one.
 
 ## 2. Add the server to your client
 
-Pick your client. Every snippet uses `npx -y railyard-mcp@0.2.1`, which downloads and runs
+Pick your client. Every snippet uses `npx -y railyard-mcp@0.3.0`, which downloads and runs
 that exact published version on demand — no manual install or build. Replace
 `ry_your_token_here` with your token. The hosted URL is already the default; add
 `RAILYARD_BASE_URL` only if you use a self-hosted or local Railyard instance.
@@ -53,7 +54,7 @@ that exact published version on demand — no manual install or build. Replace
 >
 > ```bash
 > mkdir railyard-mcp-check && cd railyard-mcp-check
-> npm init -y >/dev/null && npm install --ignore-scripts railyard-mcp@0.2.1
+> npm init -y >/dev/null && npm install --ignore-scripts railyard-mcp@0.3.0
 > npm audit signatures   # look for "verified attestation" on railyard-mcp
 > ```
 >
@@ -62,10 +63,10 @@ that exact published version on demand — no manual install or build. Replace
 > (0.2.1 and earlier) carry npm's registry signature but no provenance attestation.
 
 > **Running from source instead?** If you have this repo checked out and haven't
-> published to npm, swap `"command": "npx", "args": ["-y", "railyard-mcp@0.2.1"]` for
+> published to npm, swap `"command": "npx", "args": ["-y", "railyard-mcp@0.3.0"]` for
 > `"command": "node", "args": ["/absolute/path/to/railyard-mcp/dist/index.js"]`
 > (after `npm install && npm run build` in this repo). For the `claude mcp add` form,
-> replace `-- npx -y railyard-mcp@0.2.1` with `-- node /absolute/path/to/railyard-mcp/dist/index.js`.
+> replace `-- npx -y railyard-mcp@0.3.0` with `-- node /absolute/path/to/railyard-mcp/dist/index.js`.
 
 ### Claude Desktop — one-click bundle (easiest)
 
@@ -80,7 +81,7 @@ each release attaches a `SHA256SUMS` file and a signed build attestation.
 
 ```bash
 sha256sum -c SHA256SUMS            # macOS: shasum -a 256 -c SHA256SUMS
-gh attestation verify railyard-mcp-0.2.1.mcpb --repo railyard-sh/railyard-mcp
+gh attestation verify railyard-mcp-0.3.0.mcpb --repo railyard-sh/railyard-mcp
 ```
 
 *(The release workflow builds this bundle from `manifest.json` with `@anthropic-ai/mcpb pack`.)*
@@ -97,7 +98,7 @@ Edit `claude_desktop_config.json`:
   "mcpServers": {
     "railyard": {
       "command": "npx",
-      "args": ["-y", "railyard-mcp@0.2.1"],
+      "args": ["-y", "railyard-mcp@0.3.0"],
       "env": {
         "RAILYARD_TOKEN": "ry_your_token_here"
       }
@@ -115,7 +116,7 @@ One command (writes it to your config for you):
 ```bash
 claude mcp add railyard \
   --env RAILYARD_TOKEN=ry_your_token_here \
-  -- npx -y railyard-mcp@0.2.1
+  -- npx -y railyard-mcp@0.3.0
 ```
 
 Then check it registered with `claude mcp list`. To share it with a repo instead,
@@ -134,14 +135,14 @@ One command (writes it to your Codex config for you):
 ```bash
 codex mcp add railyard \
   --env RAILYARD_TOKEN=ry_your_token_here \
-  -- npx -y railyard-mcp@0.2.1
+  -- npx -y railyard-mcp@0.3.0
 ```
 
 Then check it registered with `codex mcp list`. To see every MCP command Codex supports,
 run `codex mcp --help`.
 
 `codex mcp login railyard` is only for MCP servers that advertise OAuth. Railyard currently
-uses a PAT, so use `npx -y railyard-mcp@0.2.1 auth` to open Railyard in your browser, then paste
+uses a PAT, so use `npx -y railyard-mcp@0.3.0 auth` to open Railyard in your browser, then paste
 the resulting token into the `RAILYARD_TOKEN` env var above.
 
 ### Cursor
@@ -153,7 +154,7 @@ Edit `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (this project):
   "mcpServers": {
     "railyard": {
       "command": "npx",
-      "args": ["-y", "railyard-mcp@0.2.1"],
+      "args": ["-y", "railyard-mcp@0.3.0"],
       "env": {
         "RAILYARD_TOKEN": "ry_your_token_here"
       }
@@ -170,7 +171,7 @@ Launch this command with the env vars set; the client speaks MCP to it over stdi
 
 ```
 command: npx
-args:    ["-y", "railyard-mcp@0.2.1"]
+args:    ["-y", "railyard-mcp@0.3.0"]
 env:     RAILYARD_TOKEN=ry_your_token_here
          RAILYARD_ORG=my-team-slug   # optional
 ```
@@ -190,6 +191,10 @@ Not working?
 - **403 / browser sign-in required** (`session_required`) — the token is fine, but the action
   (deleting or moving a project, member, invitation or billing changes, …) is one Railyard keeps
   to the web app. Do it there.
+- **403 / `change_request_required`** — the project's main branch is protected, so it changes only
+  through a merge request. Make the change on a branch in the web app.
+- **"This Railyard server is older than …"** — the server does not have that feature yet. Update a
+  self-hosted server, or ask whoever runs it; see *Older servers* in the [README](./README.md#older-servers).
 - **Could not reach Railyard** — hosted installs use `https://railyard.sh` automatically.
   If you set `RAILYARD_BASE_URL`, check that it points at a running backend with a database
   configured; the project/org API only exists in that mode.

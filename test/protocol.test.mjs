@@ -97,6 +97,12 @@ test("stdio initialization exposes revision-safe project, catalogue and role too
     // The client is told up front that those actions belong in the web app.
     assert.match(client.getInstructions() ?? "", /Railyard web app/);
     assert(tools.get("update_project").inputSchema.properties.revision);
+    // Setting a price, a margin, a currency or an order is explained where the save is.
+    for (const field of ["`bom`", "`bomCurrency`", "`bomMarginPct`", "`bomSpareRules`", "`tariffCurrency`", "`energy`", "`stock`"]) {
+      assert(tools.get("update_project").description.includes(field), `update_project does not mention ${field}`);
+    }
+    // The health endpoint gives no release, so the tool must not promise one.
+    assert.match(tools.get("server_info").description, /does not give the server's release/);
     assert(tools.get("set_org_catalog").inputSchema.required.includes("revision"));
     assert(tools.get("set_org_roles").inputSchema.required.includes("revision"));
   } finally {

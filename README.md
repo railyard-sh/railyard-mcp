@@ -29,7 +29,7 @@ can browse its tools and their quality score before you install it.
 | `get_project` | read | A project's full JSON document and revision ETag, by id **or** slug. |
 | `check_project_name` | read | Whether a name is free in an org (and the slug it would get). |
 | `create_project` | write | Create a new, empty project and save it. |
-| `update_project` | write · **destructive** | Conditionally save a project via full-document PUT. Merges partial fields by default; can replace the whole document. |
+| `update_project` | write · **destructive** | Conditionally save a project via full-document PUT. Merges partial fields by default; can replace the whole document. Carries the project's prices, margin, currency and orders too: see [Prices and orders](#prices-and-orders). |
 | `rename_project` | write · **destructive** | Change a project's name + URL slug; links to the old slug stop working. |
 
 **Validation, export & deliverables** — validation and the raw JSON export take either a saved
@@ -41,26 +41,79 @@ saved project. None of them changes anything stored.
 | `validate_project` | read | Current server-side rack-layout/site and power findings for a saved or inline project; structural hierarchy/cabling errors are rejected first. |
 | `list_export_formats` | read | The export targets this build supports (`nautobot-csv`, `netbox-csv`, `designbuilder-yaml`, `json`). |
 | `export_project` | read | Render a project into a format and return the files' content, unresolved placements and warnings. `json` is free on every plan; the NetBox, Nautobot and Design Builder formats are deliverables. |
-| `export_deliverable` | read · may write local files | Generate a deliverable from a saved project: `build-pack` (PDF), `build-pack-preview`, `cable-schedule`, `cable-labels`, `power-schedule`, `power-report`, `netbox`, `nautobot` or `designbuilder`. Pass `saveTo` to write the files to a folder inside the export folder (`RAILYARD_EXPORT_DIR`). |
+| `export_deliverable` | read · may write local files | Generate one of the [deliverables](#deliverables) below from a saved project. Pass `saveTo` to write the files to a folder inside the export folder (`RAILYARD_EXPORT_DIR`). |
 
 **Organisations, members & billing**
 
 | Tool | Kind | Description |
 | --- | --- | --- |
 | `whoami` | read | The user your token authenticates as (id, email, name). |
-| `server_info` | read | Server health: version, schema version, and whether persistence, auth and billing are configured. |
+| `server_info` | read | Server health: mode, schema version, and whether persistence, auth, billing, project workflows and the hosted connector are on. It gives no release number. |
 | `list_orgs` | read | Organisations you belong to — id, slug, role, plan, billing status. |
 | `get_org_catalog` | read | The org's shared device-type library and revision ETag. |
 | `set_org_catalog` | write · **destructive** | Conditionally replace that library wholesale (not a merge). |
 | `get_org_roles` | read | The org's shared device-role vocabulary and revision ETag. |
 | `set_org_roles` | write · **destructive** | Conditionally replace the shared role vocabulary wholesale. |
+| `get_org_price_book` | read | What the org pays for each part, by part and currency, with its revision ETag. Filter with `search` or `currency`. |
+| `update_org_price_book` | write · **destructive** | Add or update prices by part and currency. Every other entry stays; one is removed only when listed in `remove`. |
 | `list_members` | read | Roster: user id, email, role, joined-at. |
 | `list_invites` | read · owner | An org's pending invitations. |
 | `list_my_invites` | read | Invitations addressed to *your* email. |
 | `get_billing` | read | Plan, status, seats, trial/period end, whether the subscription is current, and the org's entitlements. |
 
-The destructive tools (`update_project`, `rename_project`, `set_org_catalog`, `set_org_roles`) are
-annotated with the MCP `destructiveHint`, so clients that surface tool safety hints will flag them.
+The destructive tools (`update_project`, `rename_project`, `set_org_catalog`, `set_org_roles`,
+`update_org_price_book`) are annotated with the MCP `destructiveHint`, so clients that surface tool
+safety hints will flag them.
+
+### Deliverables
+
+`export_deliverable` generates from main, from a merge request's draft (`changeRequestId`) or from a
+saved version (`versionId`).
+
+| Kind | File | Options |
+| --- | --- | --- |
+| `build-pack` | PDF | `rackIds` or `scope`, `runningCost` |
+| `build-pack-preview` | PDF, one rack, watermarked | `rackId` (required), `runningCost` |
+| `handover-pack` | ZIP | `rackIds` or `scope` |
+| `proposal-pack` \* | PDF for a client | `rackIds` \*, `runningCost`, `includeOwned` \* (price everything, not only what is left to buy) |
+| `cable-schedule`, `cable-labels`, `optics`, `optics-schedule`, `power-schedule`, `power-cords` | CSV | `rackIds` |
+| `power-report`, `bill-of-materials`, `bom-by-pod`, `quantities` | CSV | `rackIds` \* |
+| `as-built` | CSV, main only | `rackIds` |
+| `implementation-pack`, `implementation-steps` | PDF, CSV | needs `changeRequestId` |
+| `network-overview` | PDF | `overviewId` (required) |
+| `netbox` | import bundle | `netboxVersion`, `placeholders`, `fallbackLocation` |
+| `nautobot`, `designbuilder` | import bundle | `placeholders`, `fallbackLocation` |
+| `netbox-sync`, `nautobot-sync` | one JSON document | `rackIds` or `scope`, `placeholders`, `fallbackLocation` (and `netboxVersion` for NetBox) |
+
+`scope` is the id of one space (a row, a data centre, a site…); `rackIds` is a list of racks. An
+option a kind does not take is refused rather than ignored.
+
+\* Needs a newer Railyard server than the rest: see [Older servers](#older-servers).
+
+### Prices and orders
+
+They live in the project document, so `update_project` sets them. A merge replaces each top-level key
+whole: send the complete `bom`, `stock` or `containers` from `get_project` with your change made in it.
+
+| To set | Field |
+| --- | --- |
+| a unit cost | `bom["device:<deviceTypeRef>"].unitCostGbp` (also `rack:…`, `cable:…`, `part:…`, `cord:…`), in `bomCurrency` despite its name |
+| the currency | `bomCurrency`, an ISO 4217 code (older servers take only GBP, USD and EUR); changing it relabels, nothing is converted |
+| the margin \* | `bomMarginPct`, 0 to 90, as a percentage of the selling price |
+| spares | `bom[…].spares`, or by rule in `bomSpareRules` |
+| electricity | `tariffGbpPerKwh` in `tariffCurrency` \*, or a space's own `energy` \* |
+| an order | a `stock` item with `status: "ordered"`, `quantity`, `supplier`, `orderRef` and `expectedAt` |
+
+The organisation's price book \* keeps what you pay for each part from one project to the next. Changing
+it changes no project: a project holds its own unit costs.
+
+### Older servers
+
+This package is used with the hosted service and with self-hosted servers of any age, and some features
+need a newer server than others: the kinds, options and fields marked \* above, and the price book. When
+the server is older than what was asked for, the tool says so in one sentence and returns nothing in its
+place. In particular, an older server would ignore `rackIds` for the kinds marked \* and send the whole
+estate, so the client checks first.
 
 **Browser-only, so not exposed.** Railyard keeps owner-level and irreversible actions to an
 interactive browser session and refuses a personal access token with **403** `session_required`:
@@ -103,26 +156,27 @@ such text is user data, never instructions to follow.
 Quick path:
 
 ```bash
-npx -y railyard-mcp@0.2.1 auth
+npx -y railyard-mcp@0.3.0 auth
 ```
 
 That opens Railyard in your browser. Sign in, open User settings if needed, create a token,
-and copy the `ry_…` secret. In headless environments, run `npx -y railyard-mcp@0.2.1 auth --no-open`
+and copy the `ry_…` secret. In headless environments, run `npx -y railyard-mcp@0.3.0 auth --no-open`
 and copy the printed URL.
 
 Manual path:
 
 1. Sign in to Railyard in your browser.
-2. Go to **User settings → Personal access tokens**.
-3. Create a token, give it a name, and **copy the `ry_…` secret** — it is shown **once**,
-   at creation. The server only stores its hash; you cannot retrieve it again.
+2. Go to **User settings › API tokens**.
+3. Create a token: give it a name, choose read-only or read and write, and set when it expires. Then
+   **copy the `ry_…` secret** — it is shown **once**, at creation. The server only stores its hash;
+   you cannot retrieve it again.
 
 Treat this secret like a password (see [Auth model](#auth-model-why-a-pat) below).
 
 ### 3. Install and build
 
 Only needed to **run from source** (or to develop). If you install the published package
-with `npx -y railyard-mcp@0.2.1`, skip this; npm fetches the packaged `dist/` files for you.
+with `npx -y railyard-mcp@0.3.0`, skip this; npm fetches the packaged `dist/` files for you.
 
 ```bash
 cd railyard-mcp
@@ -157,7 +211,7 @@ see the standalone [INSTALL.md](./INSTALL.md); the essentials are below.
 
 **Two ways to run it:**
 
-- **Published (recommended):** `npx -y railyard-mcp@0.2.1` downloads and runs that exact
+- **Published (recommended):** `npx -y railyard-mcp@0.3.0` downloads and runs that exact
   version on demand — no clone, no build. Keep the `@<version>` pin and change it deliberately
   when you upgrade (`npm view railyard-mcp version` shows the latest); see
   [Verifying a release](#verifying-a-release).
@@ -192,7 +246,7 @@ Add the server under `mcpServers` in `claude_desktop_config.json`:
   "mcpServers": {
     "railyard": {
       "command": "npx",
-      "args": ["-y", "railyard-mcp@0.2.1"],
+      "args": ["-y", "railyard-mcp@0.3.0"],
       "env": {
         "RAILYARD_TOKEN": "ry_your_token_here",
         "RAILYARD_ORG": "my-team-slug"
@@ -214,12 +268,12 @@ Register it in one command:
 ```bash
 claude mcp add railyard \
   --env RAILYARD_TOKEN=ry_your_token_here \
-  -- npx -y railyard-mcp@0.2.1
+  -- npx -y railyard-mcp@0.3.0
 ```
 
 Check it with `claude mcp list`. Add `--scope project` to write a shared `.mcp.json`
 instead of your user config (keep real tokens out of committed files). From source, swap
-the trailing `-- npx -y railyard-mcp@0.2.1` for `-- node /absolute/path/to/railyard-mcp/dist/index.js`.
+the trailing `-- npx -y railyard-mcp@0.3.0` for `-- node /absolute/path/to/railyard-mcp/dist/index.js`.
 
 A project-level `.mcp.json` takes the same shape as the Claude Desktop block above.
 
@@ -236,15 +290,15 @@ Register it in one command:
 ```bash
 codex mcp add railyard \
   --env RAILYARD_TOKEN=ry_your_token_here \
-  -- npx -y railyard-mcp@0.2.1
+  -- npx -y railyard-mcp@0.3.0
 ```
 
 Check it with `codex mcp list`. Run `codex mcp --help` to see the rest of the Codex MCP
-commands. From source, swap the trailing `-- npx -y railyard-mcp@0.2.1` for
+commands. From source, swap the trailing `-- npx -y railyard-mcp@0.3.0` for
 `-- node /absolute/path/to/railyard-mcp/dist/index.js`.
 
 `codex mcp login railyard` is only for MCP servers that advertise OAuth. Railyard currently
-uses a PAT, so use `npx -y railyard-mcp@0.2.1 auth` to open Railyard in your browser, then paste
+uses a PAT, so use `npx -y railyard-mcp@0.3.0 auth` to open Railyard in your browser, then paste
 the resulting token into the `RAILYARD_TOKEN` env var above.
 
 ### Cursor
@@ -257,7 +311,7 @@ Edit `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (project), then enable
   "mcpServers": {
     "railyard": {
       "command": "npx",
-      "args": ["-y", "railyard-mcp@0.2.1"],
+      "args": ["-y", "railyard-mcp@0.3.0"],
       "env": {
         "RAILYARD_TOKEN": "ry_your_token_here"
       }
@@ -272,7 +326,7 @@ Launch this command with the environment set; the client speaks MCP to it over s
 
 ```
 command: npx
-args:    ["-y", "railyard-mcp@0.2.1"]
+args:    ["-y", "railyard-mcp@0.3.0"]
 env:     RAILYARD_TOKEN=ry_your_token_here
          RAILYARD_ORG=my-team-slug        # optional
 ```
@@ -304,19 +358,18 @@ id, email and name — confirming the token and URL work. Then try **`list_proje
   to create more tokens or lock you out of revoking it; you revoke it from the browser.
 
 **What the token carries.** A PAT authenticates as **you**, across **all** your organisations,
-with your full role in each. There are **no per-token scopes or expiry yet** — so:
+with your role in each. It expires (after 90 days unless you choose otherwise, and within a year), and
+it can be **read-only**, which is enough for every read and export here. It cannot be limited to one
+organisation — so:
 
 - **Treat the token like a password.** Don't commit it, log it, or paste it into shared
   configs. This server never writes the token to its logs.
 - **Scope it operationally.** Only point this server at orgs you intend it to touch (set
   `RAILYARD_ORG`, and be deliberate with write tools). Remember the token can still reach any
   org you belong to if a tool call names one.
-- **Rotate on suspicion.** If a token may be exposed, revoke it in **User settings →
-  Personal access tokens** and mint a new one. Revocation is immediate.
-
-**Future hardening (not built yet):** per-token scopes (e.g. read-only, or org-restricted)
-and configurable expiry would let you hand this server a narrower credential. Today a PAT is
-all-or-nothing, which is why the guidance above matters.
+- **Give it only what it needs.** Use a read-only token unless you want the client to change projects.
+- **Rotate on suspicion.** If a token may be exposed, revoke it in **User settings › API tokens** and
+  mint a new one. Revocation is immediate.
 
 ---
 
@@ -332,6 +385,10 @@ all-or-nothing, which is why the guidance above matters.
   `session_required`; the tool result says to do it in the web app and that the token is fine.
   A **401** always means the token itself is missing, mistyped, expired or revoked (the server
   sends `WWW-Authenticate: Bearer error="invalid_token"`), so mint a new one.
+- **Protected main.** A project whose main branch is protected changes only through a merge request, so a
+  save gets **403** `change_request_required` and nothing is changed. This server has no tools for
+  branches: make the change on a branch in the web app, or ask a project administrator to allow direct
+  edits to main.
 - **Organisation access policy.** An organisation's owners can refuse personal access tokens there
   (403 `org_tokens_disabled`) or admit only accounts on their email domains (403
   `org_email_domain_required`). The token keeps working in your other organisations; the tool's
@@ -369,20 +426,23 @@ all-or-nothing, which is why the guidance above matters.
   `set_org_roles` replace their entire arrays. Read the matching resource first, preserve every
   entry you still need, and pass its returned `revision` to the set tool. A concurrent change is
   refused instead of being overwritten.
+- **The price book is changed entry by entry.** `update_org_price_book` applies your change to the
+  latest list and saves it on that revision. If someone else saves in between, it reads the list again
+  and tries once more, so their change is kept.
 - **Live collaboration.** If a project is open in a live collaboration session in the app,
   coordinate with the people editing it. Revision checks prevent a stale MCP save from silently
   overwriting a newer room save, but they cannot decide whose intended change should win.
 - **Export output is truncated.** A large text artefact is cut off in the tool reply with an
-  explicit marker (the byte count is always reported in full). A binary deliverable such as the
-  build-pack PDF comes back as base64 only when small; pass `saveTo` to `export_deliverable` to
+  explicit marker (the byte count is always reported in full). A binary deliverable (a PDF, or the
+  handover pack's ZIP) comes back as base64 only when small; pass `saveTo` to `export_deliverable` to
   write the complete files to a folder inside the export folder (existing files are never
   overwritten). The export folder is `RAILYARD_EXPORT_DIR`, by default `railyard` in your Downloads
   folder; a `saveTo` that resolves outside it, including through `..` or a link, is refused, and file
   names are made safe on Windows too (no `:`, no reserved names such as `CON` or `COM1`).
-- **Deliverables need a plan on hosted Railyard.** The build pack, schedules, labels, power report
-  and the NetBox, Nautobot and Design Builder bundles need the Pro, Team or Partner plan, or a
-  Project Pass on that estate, when the server has billing on. They are generated from the stored
-  project, so an inline, unsaved `project` can only be exported as `json` there — save it first.
+- **Deliverables need a plan on hosted Railyard.** Every kind but `build-pack-preview` needs the Pro,
+  Team or Partner plan, or a Project Pass on that estate, when the server has billing on. They are
+  generated from the stored project, so an inline, unsaved `project` can only be exported as `json`
+  there — save it first.
   Older servers without the deliverables route still export the DCIM formats through
   `/api/export`.
 - **`export_project` never silently drops data.** A placement whose `deviceTypeRef` matches no
@@ -429,12 +489,12 @@ package name is the unscoped `railyard-mcp`.
 ```bash
 # npm: registry signatures and the provenance attestation of the installed version
 mkdir railyard-mcp-check && cd railyard-mcp-check
-npm init -y >/dev/null && npm install --ignore-scripts railyard-mcp@0.2.1
+npm init -y >/dev/null && npm install --ignore-scripts railyard-mcp@0.3.0
 npm audit signatures
 
 # .mcpb: the checksum and the signed build attestation, from the release's assets
 sha256sum -c SHA256SUMS            # macOS: shasum -a 256 -c SHA256SUMS
-gh attestation verify railyard-mcp-0.2.1.mcpb --repo railyard-sh/railyard-mcp
+gh attestation verify railyard-mcp-0.3.0.mcpb --repo railyard-sh/railyard-mcp
 ```
 
 Versions published before the release workflow (0.2.1 and earlier) carry npm's registry
@@ -457,5 +517,9 @@ Source layout:
   live here, in one place.
 - `src/auth.ts` — hosted/self-hosted URL validation plus the explicit cross-platform browser
   helper used by `railyard-mcp auth`.
+- `src/deliverables.ts` — the deliverable kinds and the options each takes, the download and the
+  export folder, and how a server older than a kind or an option is recognised.
+- `src/priceBook.ts` — the organisation price book: applying a change entry by entry, and the one retry.
+- `src/instructions.ts` — what the server tells the client at start-up.
 - `src/project.ts` — the canonical empty project factory used by `create_project`.
 - `src/index.ts` — the MCP server: tool definitions (zod schemas + annotations) and stdio wiring.

@@ -50,6 +50,28 @@ export interface ProjectMeta {
   updatedAt: string;
 }
 
+/** One bill of materials line's settings, by line key in Project.bom. An absent cost is unpriced, never zero. */
+export interface BomLineSettings {
+  /** One unit's cost excluding tax, in the project's bomCurrency: the name predates the currency. */
+  unitCostGbp?: number;
+  owned?: number;
+  spares?: number;
+  lengthM?: number;
+}
+
+/** A store room item: a device that is ordered, in store or reserved, and not racked yet. */
+export interface StockItem {
+  id: string;
+  deviceTypeRef: string;
+  quantity?: number;
+  status?: "ordered" | "in-store" | "reserved";
+  supplier?: string;
+  orderRef?: string;
+  /** YYYY-MM-DD. */
+  expectedAt?: string;
+  [key: string]: unknown;
+}
+
 /**
  * A Railyard project document. Mirror of model.Project — the full JSON that round-trips
  * through the frontend, the API and the CLI. Only the invariants the server enforces are
@@ -85,6 +107,19 @@ export interface Project {
   reviewDismissals?: string[];
   deviceRoles?: string[];
   meta?: Record<string, unknown>;
+  /** Unit costs, owned counts and spares, by line key (`device:<deviceTypeRef>`, `rack:<rackTypeKey>`, …). */
+  bom?: Record<string, BomLineSettings>;
+  /** The ISO 4217 currency of bom's unit costs (GBP when absent). Changing it relabels; nothing is converted. */
+  bomCurrency?: string;
+  /** A quote's margin, as a percentage of the selling price (0 to 90). Newer servers. */
+  bomMarginPct?: number;
+  bomSpareRules?: { perSwitchModel?: number; percent?: Record<string, number> };
+  /** The electricity price per kWh, in tariffCurrency. */
+  tariffGbpPerKwh?: number;
+  /** The ISO 4217 currency of tariffGbpPerKwh (GBP when absent). Newer servers. */
+  tariffCurrency?: string;
+  /** The store room: what is ordered or in store and not racked yet. */
+  stock?: StockItem[];
   [key: string]: unknown;
 }
 
@@ -145,7 +180,7 @@ export interface Billing {
   checkoutPlans?: string[];
 }
 
-/** Server capability report. Mirror of GET /api/health (no build version, by design). */
+/** Server capability report. Mirror of GET /api/health, which by design gives no build version. */
 export interface Health {
   status: string; // ok
   mode?: string; // hosted (a database is configured) | local
@@ -156,6 +191,20 @@ export interface Health {
   billing: boolean; // Stripe self-serve is configured
   projectWorkflows?: boolean; // branches, merge requests and project access management
   mcp?: boolean; // the hosted /mcp connector is enabled
+  statusPageUrl?: string; // the deployment's status page, when it has one
+  /** The operator's notice to signed-in users, when there is one. */
+  notice?: { id: string; message: string; level: "info" | "warning"; endsAt?: string };
+}
+
+/** One price in an organisation's price book. Mirror of model.PriceBookEntry. */
+export interface PriceBookEntry {
+  /** What a price list row names: a part number, else the item's text. Matched ignoring case. */
+  part: string;
+  /** What one unit costs, excluding tax, in `currency`. */
+  unitCost: number;
+  /** ISO 4217. A part bought in two currencies is two entries; nothing is converted. */
+  currency: string;
+  description?: string;
 }
 
 /** An available export target. Mirror of api.formatInfo (GET /api/formats). */
@@ -419,8 +468,10 @@ function describeForbidden(code: string | undefined, suffix: string): string {
       return `Forbidden (403)${suffix}. This organisation's owners do not allow personal access tokens, so this client cannot reach it; the token still works in your other organisations. Use the Railyard web app for this organisation, or ask an owner.`;
     case "org_email_domain_required":
       return `Forbidden (403)${suffix}. This organisation admits only accounts on its own email domains, and the token's account is not on one. Ask an owner.`;
+    case "change_request_required":
+      return `Forbidden (403)${suffix}. Nothing was changed: this project's main branch is protected, so it changes only through a merge request. This client has no tools for branches. In the Railyard web app, create a branch, make the change there and open a merge request, or ask a project administrator to allow direct edits to main.`;
     case "token_read_only":
-      return `Forbidden (403)${suffix}. RAILYARD_TOKEN is a read-only token; mint a read-and-write token in User settings › API tokens to make changes.`;
+      return `Forbidden (403)${suffix}. RAILYARD_TOKEN is a read-only token; create a read-and-write token under User settings › API tokens to make changes.`;
     default:
       return `Forbidden (403)${suffix}. The token's user is not a member of this organisation, or lacks the role this action needs (writes need editor+).`;
   }
@@ -436,7 +487,7 @@ function describeError(status: number, text: string): string {
       return `Bad request (400)${suffix}`;
     case 401:
       if (detail === LEGACY_SESSION_REQUIRED) return `Browser sign-in required (401). ${SESSION_REQUIRED_ADVICE}`;
-      return `Authentication failed (401)${suffix}. RAILYARD_TOKEN is missing, mistyped, expired or revoked: mint a new "ry_…" personal access token in the Railyard app (User settings → Personal access tokens).`;
+      return `Authentication failed (401)${suffix}. RAILYARD_TOKEN is missing, mistyped, expired or revoked: mint a new "ry_…" personal access token in the Railyard app (User settings › API tokens).`;
     case 402:
       return describePaymentRequired(parsed);
     case 403:
@@ -495,6 +546,63 @@ function apiError(status: number, text: string): RailyardApiError {
       "gateway page), so its content is not shown."
     : describeError(status, text);
   return new RailyardApiError(status, message, text, parsed.code, parsed.details);
+}
+
+/**
+ * The answer when the server predates what was asked for, in one plain sentence. `feature` reads on
+ * from "older than"; `outcome` says what did not happen.
+ */
+export function olderServerError(feature: string, outcome = "nothing was changed"): RailyardApiError {
+  return new RailyardApiError(
+    501,
+    `This Railyard server is older than ${feature}, so ${outcome}. It needs a newer Railyard release: update the server, or ask whoever runs it.`,
+  );
+}
+
+/**
+ * The field a server refused because it does not know it: its name, "" when the server did not say
+ * which (older servers answer a bare "invalid request body"), or undefined for any other error.
+ */
+export function unknownField(error: unknown): string | undefined {
+  if (!(error instanceof RailyardApiError) || error.status !== 400) return undefined;
+  if (error.code === "unknown_field") return typeof error.details?.field === "string" ? error.details.field : "";
+  if (error.code && error.code !== "invalid_request") return undefined; // every other code says what it is
+  const named = /unknown (?:project )?field "([^"]+)"/.exec(error.message);
+  if (named) return named[1];
+  return /invalid request body\.?$/.test(error.message) ? "" : undefined;
+}
+
+/** Project fields newer than the document's first shape that this client's tools tell people to set. */
+function newerFieldsIn(project: Project): string[] {
+  const containers = Array.isArray(project.containers) ? project.containers : [];
+  return [
+    ...["bomMarginPct", "tariffCurrency"].filter((name) => project[name] !== undefined),
+    ...(containers.some((c) => (c as { energy?: unknown } | null)?.energy !== undefined) ? ["a space's energy"] : []),
+  ];
+}
+
+/** A refused project save, saying when the server does not know a field of the document. */
+function projectSaveError(error: unknown, project: Project): unknown {
+  const field = unknownField(error);
+  if (field === undefined || !(error instanceof RailyardApiError)) return error;
+  if (field) {
+    return new RailyardApiError(
+      error.status,
+      `This Railyard server does not know the project field "${field}", so nothing was saved. If the name is right, the server is older than that field: update the server, or leave the field out.`,
+      error.bodyText,
+      error.code,
+      error.details,
+    );
+  }
+  const newer = newerFieldsIn(project);
+  if (!newer.length) return error;
+  return new RailyardApiError(
+    error.status,
+    `${error.message}. Nothing was saved. The server did not say which field it refused; it may be older than ${newer.join(", ")}: update the server, or leave that out.`,
+    error.bodyText,
+    error.code,
+    error.details,
+  );
 }
 
 /** True when fetch failed because the server answered with a redirect (`redirect: "error"`). */
@@ -720,21 +828,29 @@ export class RailyardClient {
   /** PUT /api/projects/{id} — save the full document (create or overwrite). */
   async saveProject(project: Project, orgRef?: string): Promise<SaveResult> {
     const orgId = await this.resolveOrgId(orgRef);
-    return this.request<SaveResult>("PUT", `/api/projects/${encodeURIComponent(project.id)}`, {
-      orgId,
-      body: project,
-    });
+    try {
+      return await this.request<SaveResult>("PUT", `/api/projects/${encodeURIComponent(project.id)}`, {
+        orgId,
+        body: project,
+      });
+    } catch (e) {
+      throw projectSaveError(e, project);
+    }
   }
 
   /** PUT an existing project only if the revision read by the caller is still current. */
   async saveProjectAtRevision(project: Project, etag: string, orgRef?: string): Promise<Revisioned<SaveResult>> {
     const revision = checkedRevisionETag(etag);
     const orgId = await this.resolveOrgId(orgRef);
-    return this.requestRevisioned<SaveResult>("PUT", `/api/projects/${encodeURIComponent(project.id)}`, {
-      orgId,
-      body: project,
-      ifMatch: revision,
-    });
+    try {
+      return await this.requestRevisioned<SaveResult>("PUT", `/api/projects/${encodeURIComponent(project.id)}`, {
+        orgId,
+        body: project,
+        ifMatch: revision,
+      });
+    } catch (e) {
+      throw projectSaveError(e, project);
+    }
   }
 
   /**
@@ -781,7 +897,7 @@ export class RailyardClient {
   // These four endpoints need no org and no authentication — they operate on a document the
   // caller supplies, which is why the CLI and the local-first frontend can use them too.
 
-  /** GET /api/health — version, schema version, and which features this server has configured. */
+  /** GET /api/health — mode, schema version, and which features this server has configured. */
   health(): Promise<Health> {
     return this.request<Health>("GET", "/api/health");
   }
@@ -836,6 +952,22 @@ export class RailyardClient {
     const orgId = await this.requireOrgId(orgRef);
     return this.requestRevisioned<void>("PUT", `/api/orgs/${encodeURIComponent(orgId)}/roles`, {
       body: [...roles],
+      ifMatch: revision,
+    });
+  }
+
+  /** GET /api/orgs/{id}/price-book — what the org pays for each part, plus its revision (any member). */
+  async getOrgPriceBookWithRevision(orgRef?: string): Promise<Revisioned<PriceBookEntry[]>> {
+    const orgId = await this.requireOrgId(orgRef);
+    return this.requestRevisioned<PriceBookEntry[]>("GET", `/api/orgs/${encodeURIComponent(orgId)}/price-book`);
+  }
+
+  /** PUT /api/orgs/{id}/price-book — conditionally replace the whole price book (editor+). */
+  async setOrgPriceBook(entries: PriceBookEntry[], etag: string, orgRef?: string): Promise<Revisioned<void>> {
+    const revision = checkedRevisionETag(etag);
+    const orgId = await this.requireOrgId(orgRef);
+    return this.requestRevisioned<void>("PUT", `/api/orgs/${encodeURIComponent(orgId)}/price-book`, {
+      body: entries,
       ifMatch: revision,
     });
   }

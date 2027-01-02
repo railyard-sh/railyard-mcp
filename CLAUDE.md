@@ -4,14 +4,16 @@
 Cursor, …) read + write access to Railyard **over the REST API**, authenticated with a personal access
 token. TypeScript on `@modelcontextprotocol/sdk`.
 
-- **Source**: `src/index.ts` (the server + all 21 tools), `src/client.ts` (the typed REST client and
-  revision contract), `src/auth.ts` (base URL validation — https, or http only to loopback — and
-  the explicit browser helper), `src/instructions.ts` (the server's MCP `instructions`), and
-  `src/project.ts` (the canonical empty project factory). The client is an accurate, compact
+- **Source**: `src/index.ts` (the server + all 23 tools), `src/client.ts` (the typed REST client and
+  revision contract), `src/deliverables.ts` (the deliverable kinds, `KIND_OPTIONS`: what each takes, and
+  the export folder), `src/priceBook.ts` (entry-by-entry changes to the organisation price book),
+  `src/auth.ts` (base URL validation — https, or http only to loopback — and the explicit browser
+  helper), `src/instructions.ts` (the server's MCP `instructions`), and `src/project.ts` (the canonical
+  empty project factory). The client is an accurate, compact
   description of the backend API. Build: `npm run build` (`tsc` → `dist/`); entry `dist/index.js`
   (has a shebang; `bin` = `railyard-mcp`).
 - **Config (env vars, read in `src/index.ts`)**: `RAILYARD_TOKEN` (**required** — a `ry_…` PAT minted in
-  the app under User settings → Personal access tokens), `RAILYARD_BASE_URL` (optional; defaults to
+  the app under User settings › API tokens), `RAILYARD_BASE_URL` (optional; defaults to
   `https://railyard.sh` and is only needed for self-hosted/local backends), `RAILYARD_ORG` (optional
   default org), `RAILYARD_EXPORT_DIR` (optional; the only folder `export_deliverable` may write into,
   default `~/Downloads/railyard`, read in `src/deliverables.ts`; `saveTo` must resolve inside it).
@@ -40,7 +42,11 @@ full commit SHA with a version comment (a test checks this). Use the from-source
 - Every tool's MCP annotations are pinned in `test/annotations.test.mjs`; add a row there for a new tool.
   Error text from the server is sanitised and capped in `client.ts` (`parseServerError`); never relay a
   raw response body. Requests use `redirect: "error"`.
-- Project, org catalogue and org role replacements are optimistic-concurrency resources. Preserve GET
-  ETags and send them through `If-Match`; never add an unconditional overwrite path.
+- **Older servers are normal**: people run this against servers of any age. An unknown route, kind, option or
+  project field must become one plain sentence (`olderServerError`, `explainOlderServer`), and an option an
+  older server would silently ignore must be checked first (`requireRackChoice`). A new kind goes in
+  `KIND_OPTIONS` with only the options the route really uses for it.
+- Project, org catalogue, org role and org price book replacements are optimistic-concurrency resources.
+  Preserve GET ETags and send them through `If-Match`; never add an unconditional overwrite path.
 - Validate: `npm test` + `npm run test:coverage` (Node 22+) + `npm run typecheck` +
   `npm audit --audit-level=moderate`. Don't `npm publish` without the operator's go-ahead.

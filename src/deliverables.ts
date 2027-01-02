@@ -1,6 +1,7 @@
-// Deliverables: the paid outputs Railyard generates from a STORED project — the build pack PDF,
-// cable schedule, cable and rack labels, power schedule, power report, and the NetBox and Nautobot
-// bulk-import bundles (Design Builder YAML counts as Nautobot).
+// Deliverables: the paid outputs Railyard generates from a STORED project — the build pack and the
+// other PDFs (proposal pack, implementation pack, network overview), the handover pack (a ZIP), the
+// schedules, labels, power report and bill of materials (CSV), and the NetBox and Nautobot
+// bulk-import bundles and sync documents (Design Builder YAML counts as Nautobot).
 //
 // They come from POST /api/projects/{id}/deliverables/{kind} with the org in X-Org-Id. On a server
 // with billing on, that answers 402 plan_required / plan_limit when the plan (or a Project Pass on
@@ -11,6 +12,11 @@
 // servers answered the DCIM formats as JSON from /api/export, so a JSON body in that shape is read
 // too, and isUnknownRoute() lets export_project fall back to /api/export on a server that predates
 // the deliverables route.
+//
+// The server ignores an option a kind does not use, and a server older than an option or a kind
+// refuses it in its own ways. Neither may end in a file that is not what was asked for: an option a
+// kind does not take is refused here (KIND_OPTIONS), and a server that is too old is named as the
+// reason (requireRackChoice, explainOlderServer).
 
 import { existsSync } from "node:fs";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
@@ -19,28 +25,89 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import { inflateRawSync } from "node:zlib";
 
 import {
+  olderServerError,
   parseServerError,
   RailyardApiError,
   sanitiseText,
+  unknownField,
   type DownloadedFile,
   type ExportResult,
   type RailyardClient,
   type Unresolved,
 } from "./client.js";
 
-export const DELIVERABLE_KINDS = [
-  "build-pack",
-  "build-pack-preview",
-  "cable-schedule",
-  "cable-labels",
-  "power-schedule",
-  "power-report",
-  "netbox",
-  "nautobot",
-  "designbuilder",
-] as const;
+/** Options sent as the request body's `options`; only the ones given are sent. */
+export interface DeliverableOptions {
+  /** Cover only these racks (for the costed kinds, the part of the estate they make). */
+  rackIds?: string[];
+  /** Cover one space (a row, a data centre, a site…) and every rack inside it. */
+  scope?: { kind: "container"; id: string };
+  /** build-pack-preview: the rack to preview. */
+  rackId?: string;
+  /** network-overview: the overview to print. */
+  overviewId?: string;
+  /** Add the running cost estimate (energy and electricity). */
+  runningCost?: boolean;
+  /** proposal-pack: price everything the design needs, with nothing owned or on order deducted. */
+  includeOwned?: boolean;
+  /** The NetBox release to target, e.g. "4.2". */
+  netboxVersion?: string;
+  /** DCIM kinds: emit unresolved placements as placeholder device types. */
+  placeholders?: boolean;
+  /** DCIM kinds: location name for racks with no resolvable site. */
+  fallbackLocation?: string;
+}
 
-export type DeliverableKind = (typeof DELIVERABLE_KINDS)[number];
+type OptionName = keyof DeliverableOptions;
+
+const BUNDLE: readonly OptionName[] = ["placeholders", "fallbackLocation"];
+
+/** Every kind POST /api/projects/{id}/deliverables/{kind} generates, and the options each one uses. */
+export const KIND_OPTIONS = {
+  "build-pack": ["rackIds", "scope", "runningCost"],
+  "build-pack-preview": ["rackId", "runningCost"],
+  "handover-pack": ["rackIds", "scope"],
+  "proposal-pack": ["rackIds", "runningCost", "includeOwned"],
+  "cable-schedule": ["rackIds"],
+  "cable-labels": ["rackIds"],
+  optics: ["rackIds"],
+  "optics-schedule": ["rackIds"],
+  "power-schedule": ["rackIds"],
+  "power-cords": ["rackIds"],
+  "power-report": ["rackIds"],
+  "bill-of-materials": ["rackIds"],
+  "bom-by-pod": ["rackIds"],
+  quantities: ["rackIds"],
+  "as-built": ["rackIds"],
+  "implementation-pack": [],
+  "implementation-steps": [],
+  "network-overview": ["overviewId"],
+  netbox: [...BUNDLE, "netboxVersion"],
+  nautobot: BUNDLE,
+  designbuilder: BUNDLE,
+  "netbox-sync": ["rackIds", "scope", ...BUNDLE, "netboxVersion"],
+  "nautobot-sync": ["rackIds", "scope", ...BUNDLE],
+} as const satisfies Record<string, readonly OptionName[]>;
+
+export type DeliverableKind = keyof typeof KIND_OPTIONS;
+
+export const DELIVERABLE_KINDS = Object.keys(KIND_OPTIONS) as [DeliverableKind, ...DeliverableKind[]];
+
+/** The kinds that take an option, in the order above. */
+export function kindsTaking(option: OptionName): DeliverableKind[] {
+  return DELIVERABLE_KINDS.filter((kind) => (KIND_OPTIONS[kind] as readonly OptionName[]).includes(option));
+}
+
+/**
+ * The kinds that existed before they could cover chosen racks. A server from that time ignores
+ * `rackIds` for them and answers with the whole estate.
+ */
+const RACK_CHOICE_CAME_LATER: ReadonlySet<DeliverableKind> = new Set([
+  "power-report", "bill-of-materials", "bom-by-pod", "quantities", "proposal-pack", "netbox-sync", "nautobot-sync",
+]);
+
+/** The kinds whose ZIP is the deliverable itself, not a wrapper: its manifest gives each file's path and hash. */
+const KEPT_ZIPPED: ReadonlySet<DeliverableKind> = new Set(["handover-pack"]);
 
 /** export_project format ids that are deliverables, and the deliverable kind each maps to. */
 export const FORMAT_KINDS: Readonly<Record<string, DeliverableKind>> = {
@@ -49,18 +116,6 @@ export const FORMAT_KINDS: Readonly<Record<string, DeliverableKind>> = {
   "designbuilder-yaml": "designbuilder",
 };
 
-/** Options sent as the request body's `options`; only the ones given are sent. */
-export interface DeliverableOptions {
-  /** build-pack-preview: the rack to preview. */
-  rackId?: string;
-  /** netbox: the NetBox release to target, e.g. "4.2". */
-  netboxVersion?: string;
-  /** DCIM bundles: emit unresolved placements as placeholder device types. */
-  placeholders?: boolean;
-  /** DCIM bundles: location name for racks with no resolvable site. */
-  fallbackLocation?: string;
-}
-
 export interface DeliverableRequest {
   /** A saved project's id, slug or name. */
   ref: string;
@@ -68,6 +123,8 @@ export interface DeliverableRequest {
   org?: string;
   /** Generate from this merge request's draft instead of main. */
   changeRequestId?: string;
+  /** Generate from this saved version (a commit) instead of main. */
+  versionId?: string;
   options?: DeliverableOptions;
 }
 
@@ -78,7 +135,7 @@ export interface RenderedFile {
   bytes: number;
   /** Decoded text, for text formats (CSV, YAML, JSON, Markdown…). */
   content?: string;
-  /** Base64, for a small binary file (a PDF) when no saveTo directory was given. */
+  /** Base64, for a small binary file (a PDF or a handover pack) when no saveTo directory was given. */
   contentBase64?: string;
   /** Where the file was written, when a saveTo directory was given. */
   path?: string;
@@ -141,28 +198,80 @@ async function projectId(client: RailyardClient, ref: string, org?: string): Pro
   return match?.id ?? ref;
 }
 
-/** POST /api/projects/{id}/deliverables/{kind} and return the file the server sent. */
-export async function requestDeliverable(client: RailyardClient, req: DeliverableRequest): Promise<DownloadedFile> {
-  const orgId = await client.resolveOrgId(req.org);
-  const id = await projectId(client, req.ref, req.org);
-  const options = Object.fromEntries(
-    Object.entries(req.options ?? {}).filter(([, value]) => value !== undefined && value !== "" && value !== false),
+/** The options given, without the ones left at their default. */
+function givenOptions(options: DeliverableOptions = {}): DeliverableOptions {
+  return Object.fromEntries(
+    Object.entries(options).filter(([, value]) => value !== undefined && value !== "" && value !== false),
   );
-  const body = {
-    ...(req.changeRequestId ? { changeRequestId: req.changeRequestId } : {}),
-    ...(Object.keys(options).length ? { options } : {}),
-  };
-  return client.download("POST", `/api/projects/${encodeURIComponent(id)}/deliverables/${req.kind}`, { orgId, body });
 }
 
+/** Refuse an option the kind does not use: the server would ignore it and generate something else. */
+function checkOptions(kind: DeliverableKind, options: DeliverableOptions): void {
+  const takes: readonly OptionName[] = KIND_OPTIONS[kind];
+  for (const option of Object.keys(options) as OptionName[]) {
+    if (takes.includes(option)) continue;
+    const instead = option === "scope" && takes.includes("rackIds")
+      ? `For ${kind}, pass rackIds with the racks of that space instead.`
+      : `It applies to ${kindsTaking(option).join(", ")}.`;
+    throw new RailyardApiError(400, `Not generated: ${kind} does not take ${option}. ${instead}`);
+  }
+  if (options.rackIds && options.scope) {
+    throw new RailyardApiError(400, "Not generated: pass rackIds or scope, not both.");
+  }
+}
+
+/** A rack id no design has. */
+const NO_SUCH_RACK = "railyard-mcp-no-such-rack";
+
 /**
- * True when a deliverables request failed because the server has no such route (it predates
- * deliverables), as opposed to a refusal or a missing project. The catch-all answers a bare
- * {"error":"not found"} or "method not allowed" with no code; a missing project says
- * "project not found", and a plan refusal is a 402.
+ * Make sure the server can limit the kind to chosen racks before asking it to, by asking for a rack
+ * that does not exist. A server that can refuses it by name and generates nothing; one that
+ * predates the choice ignores it and sends the whole estate, which must not pass for the part asked for.
+ */
+async function requireRackChoice(client: RailyardClient, path: string, orgId: string | undefined, req: DeliverableRequest): Promise<void> {
+  try {
+    await client.download("POST", path, { orgId, body: { ...sourceOf(req), options: { rackIds: [NO_SUCH_RACK] } } });
+  } catch (e) {
+    if (e instanceof RailyardApiError && e.status === 400 && e.message.includes(NO_SUCH_RACK)) return;
+    throw e;
+  }
+  throw olderServerError(
+    `choosing racks for ${req.kind}`,
+    "the file it sent covers the whole estate and is not returned; leave rackIds out to get that one",
+  );
+}
+
+/** The design to generate from, as the body names it: nothing for main. */
+function sourceOf(req: DeliverableRequest): { changeRequestId?: string; versionId?: string } {
+  return {
+    ...(req.changeRequestId ? { changeRequestId: req.changeRequestId } : {}),
+    ...(req.versionId ? { versionId: req.versionId } : {}),
+  };
+}
+
+/** POST /api/projects/{id}/deliverables/{kind} and return the file the server sent. */
+export async function requestDeliverable(client: RailyardClient, req: DeliverableRequest): Promise<DownloadedFile> {
+  const options = givenOptions(req.options);
+  checkOptions(req.kind, options);
+  const orgId = await client.resolveOrgId(req.org);
+  const id = await projectId(client, req.ref, req.org);
+  const path = `/api/projects/${encodeURIComponent(id)}/deliverables/${req.kind}`;
+  if (options.rackIds && RACK_CHOICE_CAME_LATER.has(req.kind)) await requireRackChoice(client, path, orgId, req);
+  const body = { ...sourceOf(req), ...(Object.keys(options).length ? { options } : {}) };
+  return client.download("POST", path, { orgId, body });
+}
+
+/** The codes the catch-all route's answer may carry: they repeat the status and say nothing more. */
+const CATCH_ALL_CODES: ReadonlySet<string | undefined> = new Set([undefined, "not_found", "method_not_allowed"]);
+
+/**
+ * True when a request failed because the server has no such route (it predates deliverables, or the
+ * price book), as opposed to a refusal or a missing project. The catch-all answers a bare "not found"
+ * or "method not allowed", with no code on older servers and the status's own code on newer ones; a
+ * missing project says "project not found", and a plan refusal is a 402.
  */
 export function isUnknownRoute(error: unknown): boolean {
-  if (!(error instanceof RailyardApiError) || (error.status !== 404 && error.status !== 405) || error.code) {
+  if (!(error instanceof RailyardApiError) || (error.status !== 404 && error.status !== 405) || !CATCH_ALL_CODES.has(error.code)) {
     return false;
   }
   // Go's default mux answers in plain text, so an unrecognised body is read here (never relayed).
@@ -170,6 +279,24 @@ export function isUnknownRoute(error: unknown): boolean {
   const parsed = parseServerError(body);
   const message = (parsed.unrecognised ? sanitiseText(body, 100) : parsed.message).trim().toLowerCase();
   return message === "" || message === "not found" || message === "method not allowed" || message.startsWith("404 page not found");
+}
+
+/**
+ * An export error in plain words when it means the server predates what was asked for: no
+ * deliverables route, a kind it does not know, or a field of the request it does not know. Any
+ * other error is returned as it is.
+ */
+export function explainOlderServer(error: unknown, req: DeliverableRequest): unknown {
+  const older = (feature: string) => olderServerError(feature, "nothing was generated");
+  if (isUnknownRoute(error)) return older("exporting deliverables from a saved project");
+  if (!(error instanceof RailyardApiError)) return error;
+  if (error.status === 404 && error.message.includes(`unknown deliverable "${req.kind}"`)) return older(`the ${req.kind} deliverable`);
+  // `scope` came to the sync documents after the build pack; a server from between refuses it by name.
+  if (error.status === 400 && /options\.scope applies to/.test(error.message)) return older(`choosing a space for ${req.kind}`);
+  const field = unknownField(error);
+  if (field === undefined) return error;
+  const sent = [...Object.keys(sourceOf(req)), ...Object.keys(givenOptions(req.options))];
+  return older(field ? `the ${field} option` : `one of the options sent (${sent.join(", ")})`);
 }
 
 /** Read the entries of a zip archive (stored or deflated; no zip64), skipping directories. */
@@ -231,7 +358,7 @@ export function unpack(
     }
   }
   const zip = file.contentType === "application/zip" || file.bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
-  if (zip) return { files: readZip(file.bytes) };
+  if (zip && !KEPT_ZIPPED.has(kind)) return { files: readZip(file.bytes) };
   const name = file.filename || `railyard-${kind}`;
   return { files: [{ name, mime: file.contentType || mimeFor(name), bytes: file.bytes }] };
 }
